@@ -189,6 +189,7 @@ test("node enrollment is one-time and deployment retry preserves identity across
       .getByRole("row")
       .filter({ hasText: "Server B" }),
   ).toContainText("v2");
+  await page.getByRole("button", { name: "打开发起部署抽屉" }).click();
   await page.getByLabel("目标节点 Server A").check();
   await page.getByLabel("操作", { exact: true }).selectOption("upgrade");
   await page.getByLabel("部署版本").selectOption("v2");
@@ -196,6 +197,7 @@ test("node enrollment is one-time and deployment retry preserves identity across
   await page.getByRole("button", { name: "创建部署任务", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("结果尚未确认");
   await expect(page.getByLabel("目标节点 Server A")).toBeDisabled();
+  await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).first().click();
   page.once("dialog", (dialog) => dialog.dismiss());
   await page.getByRole("link", { name: "部署节点", exact: true }).click();
   await expect(page).toHaveURL(/#project\/notes$/);
@@ -212,6 +214,7 @@ test("node enrollment is one-time and deployment retry preserves identity across
   await expect(page.getByRole("table", { name: "部署任务" })).toContainText(
     "已取消",
   );
+  await page.getByRole("button", { name: "打开发起部署抽屉" }).click();
   await page.getByLabel("目标节点 Server A").uncheck();
   await page.getByLabel("目标节点 Server B").check();
   await page.getByLabel("操作", { exact: true }).selectOption("upgrade");
@@ -472,6 +475,7 @@ test("batch deploy retries only uncertain node and shows independent tasks", asy
   });
   await page.goto("/#project/notes");
   await page.getByRole("tab", { name: "部署", exact: true }).click();
+  await page.getByRole("button", { name: "打开发起部署抽屉" }).click();
   await page.getByLabel("操作", { exact: true }).selectOption("rollback");
   await page.getByLabel("目标节点 Server A").check();
   await page.getByLabel("目标节点 Server B").check();
@@ -591,4 +595,96 @@ test("service overview separates healthy, stopped and stale instances", async ({
   await expect(page.locator(".runtime-summary")).toContainText(
     "3 个实例：1 个正常，0 个异常，1 个停止，0 个未安装，1 个状态未知",
   );
+});
+
+async function visitDeployments(page: Page) {
+  await page.goto("/#project/notes");
+  await page.getByRole("tab", { name: "部署", exact: true }).click();
+}
+
+test("drawer environment change clears instance and target selections", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.route("**/projects/notes/environments", (route) =>
+    route.fulfill({ json: ["prod", "staging"] }),
+  );
+  await visitDeployments(page);
+  await page.getByLabel("勾选实例 Server A").check();
+  await page.getByRole("button", { name: "批量升级" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("部署环境").selectOption("staging");
+  await expect(dialog.getByLabel("目标节点 Server A")).not.toBeChecked();
+  await dialog
+    .getByRole("button", { name: "关闭", exact: true })
+    .first()
+    .click();
+  await expect(page.getByRole("button", { name: "批量升级" })).toHaveCount(0);
+});
+
+test("drawer keeps keyboard focus inside and restores the opener", async ({
+  page,
+}) => {
+  await fixture(page);
+  await visitDeployments(page);
+  const opener = page.getByRole("button", { name: "打开发起部署抽屉" });
+  await opener.focus();
+  await opener.press("Enter");
+  const first = page
+    .getByRole("dialog")
+    .getByRole("button", { name: "关闭", exact: true })
+    .first();
+  const last = page
+    .getByRole("dialog")
+    .getByRole("button", { name: "关闭", exact: true })
+    .last();
+  await expect(first).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(last).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(first).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+});
+
+test("cancel rejection is visible at the task list", async ({ page }) => {
+  const { tasks } = await fixture(page);
+  tasks.push({
+    id: "queued-task",
+    node_id: "node-a",
+    environment: "prod",
+    status: "queued",
+    action: "install",
+  });
+  await page.route("**/tasks/queued-task/cancel", (route) =>
+    route.fulfill({ status: 409, json: { message: "任务已开始执行" } }),
+  );
+  await visitDeployments(page);
+  await page.getByLabel("取消任务 queued-task").click();
+  await expect(page.getByRole("alert")).toContainText("任务已开始执行");
+  await page.getByRole("button", { name: "打开发起部署抽屉" }).click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toHaveCount(0);
+});
+
+test("instance selection enforces the batch limit before opening the drawer", async ({
+  page,
+}) => {
+  await fixture(page);
+  const instances = Array.from({ length: 51 }, (_, i) => ({
+    id: "instance-" + i,
+    node_id: "target-" + i,
+    environment: "prod",
+    health: "unknown",
+  }));
+  await page.route("**/projects/notes/instances", (route) =>
+    route.fulfill({ json: instances }),
+  );
+  await visitDeployments(page);
+  await page.getByLabel("全选已部署实例").check();
+  const rows = page.getByRole("checkbox", { name: /^勾选实例/ });
+  await expect(rows.last()).toBeDisabled();
+  await expect(rows.nth(49)).toBeChecked();
+  await rows.first().uncheck();
+  await rows.last().check();
+  await expect(rows.first()).toBeDisabled();
 });

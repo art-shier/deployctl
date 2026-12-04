@@ -52,6 +52,7 @@ function NodeForm({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [revision, retry] = useState(0);
+  const [projectQuery, setProjectQuery] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     const get = <T,>(path: string) =>
@@ -179,24 +180,38 @@ function NodeForm({
         </fieldset>
         <fieldset className="scope-options">
           <legend>单独授权项目</legend>
+          {options.projects.length > 5 && (
+            <input
+              aria-label="搜索授权项目"
+              placeholder="搜索项目标识…"
+              value={projectQuery}
+              onChange={(event) => setProjectQuery(event.target.value)}
+            />
+          )}
           {[
             ...new Set([
               ...options.projects.map((project) => project.slug),
               ...projects,
             ]),
-          ].map((slug) => (
-            <label key={slug} className="scope-option">
-              <input
-                type="checkbox"
-                aria-label={`授权项目 ${slug}`}
-                checked={projects.includes(slug)}
-                onChange={(event) =>
-                  setProjects(toggle(projects, slug, event.target.checked))
-                }
-              />
-              <span>{slug}</span>
-            </label>
-          ))}
+          ]
+            .filter(
+              (slug) =>
+                !projectQuery.trim() ||
+                slug.toLowerCase().includes(projectQuery.trim().toLowerCase()),
+            )
+            .map((slug) => (
+              <label key={slug} className="scope-option">
+                <input
+                  type="checkbox"
+                  aria-label={`授权项目 ${slug}`}
+                  checked={projects.includes(slug)}
+                  onChange={(event) =>
+                    setProjects(toggle(projects, slug, event.target.checked))
+                  }
+                />
+                <span>{slug}</span>
+              </label>
+            ))}
         </fieldset>
         <fieldset className="scope-options">
           <legend>排除项目</legend>
@@ -384,6 +399,10 @@ export function NodesPage({ Dialog }: { Dialog: DialogType }) {
   const [installOpen, setInstallOpen] = useState(false);
   const [fresh, setFresh] = useState<Enrollment | null>(null);
   const [revision, reload] = useState(0);
+  const [statusFilter, setStatusFilter] = useState<
+    "all" | "online" | "pending" | "offline" | "disabled"
+  >("all");
+  const [search, setSearch] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -496,92 +515,196 @@ export function NodesPage({ Dialog }: { Dialog: DialogType }) {
           正在加载节点…
         </p>
       ) : nodes.length ? (
-        <div className="table-wrap">
-          <table aria-label="部署节点">
-            <thead>
-              <tr>
-                <th>节点</th>
-                <th>连接状态</th>
-                <th>授权范围</th>
-                <th>Agent / Docker</th>
-                <th>主机资源</th>
-                <th>最后心跳</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {nodes.map((node) => (
-                <tr key={node.id}>
-                  <td>
-                    <strong>{node.name}</strong>
-                    <code className="block muted">{node.id}</code>
-                  </td>
-                  <td>
-                    <span className="badge">{nodeLabel(node)}</span>
-                  </td>
-                  <td>
-                    <span>组 {node.groups.join("、") || "无"}</span>
-                    <small className="block">
-                      <span className="badge">
-                        {node.pending_authorization ? "等待分配授权" : "已授权"}
-                      </span>
-                    </small>
-                    <small className="block">
-                      项目 {node.projects.join("、") || "无"}
-                    </small>
-                    <small className="block">
-                      排除 {node.excluded_projects.join("、") || "无"}
-                    </small>
-                    <small className="block">
-                      环境 {node.environments.join("、") || "未授权"}
-                    </small>
-                  </td>
-                  <td>
-                    {node.agent_version || "未登记"}
-                    <small className="block muted">
-                      {node.platform || "—"} · Docker{" "}
-                      {node.last_seen
-                        ? node.docker_available
-                          ? "可用"
-                          : "不可用"
-                        : "未知"}
-                    </small>
-                  </td>
-                  <td>
-                    <NodeResources node={node} unavailable={!!error} />
-                  </td>
-                  <td>{remoteDate(node.last_seen)}</td>
-                  <td>
-                    <div className="actions">
-                      <button
-                        disabled={!!busy}
-                        onClick={() => setEditing(node)}
-                        aria-label={`${node.pending_authorization ? "分配授权" : "编辑节点"} ${node.name}`}
+        (() => {
+          const onlineCount = nodes.filter((n) => n.enabled && n.online).length;
+          const pendingCount = nodes.filter(
+            (n) => n.pending_authorization,
+          ).length;
+          const offlineCount = nodes.filter(
+            (n) => n.enabled && !n.online,
+          ).length;
+          const disabledCount = nodes.filter((n) => !n.enabled).length;
+          const q = search.trim().toLowerCase();
+          const shown = nodes.filter((n) => {
+            if (statusFilter === "online" && !(n.enabled && n.online))
+              return false;
+            if (statusFilter === "pending" && !n.pending_authorization)
+              return false;
+            if (statusFilter === "offline" && !(n.enabled && !n.online))
+              return false;
+            if (statusFilter === "disabled" && n.enabled) return false;
+            if (
+              q &&
+              !`${n.name} ${n.id} ${n.groups.join(" ")} ${n.projects.join(" ")} ${n.platform}`
+                .toLowerCase()
+                .includes(q)
+            )
+              return false;
+            return true;
+          });
+          return (
+            <section className="data-panel">
+              <div className="table-toolbar">
+                <div className="seg-pills" role="group" aria-label="节点状态筛选">
+                  {(
+                    [
+                      ["all", `全部 (${nodes.length})`],
+                      ["online", `在线 (${onlineCount})`],
+                      ["pending", `待授权 (${pendingCount})`],
+                      ["offline", `失联 (${offlineCount})`],
+                      ["disabled", `已禁用 (${disabledCount})`],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={statusFilter === id ? "active" : ""}
+                      onClick={() => setStatusFilter(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  aria-label="搜索部署节点"
+                  placeholder="搜索节点名、ID 或授权组…"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  style={{ width: 240, maxWidth: "100%" }}
+                />
+              </div>
+              <div className="table-wrap">
+                <table aria-label="部署节点">
+                  <thead>
+                    <tr>
+                      <th>节点</th>
+                      <th>连接状态</th>
+                      <th>授权范围</th>
+                      <th>Agent / Docker</th>
+                      <th>主机资源</th>
+                      <th>最后心跳</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((node) => (
+                      <tr
+                        key={node.id}
+                        className={!node.enabled ? "row-muted" : ""}
                       >
-                        {node.pending_authorization ? "分配授权" : "编辑授权"}
-                      </button>
-                      <button
-                        disabled={!!busy}
-                        className={node.enabled ? "danger" : ""}
-                        onClick={() => void change(node, false)}
-                        aria-label={`${node.enabled ? "禁用" : "启用"}节点 ${node.name}`}
-                      >
-                        {node.enabled ? "禁用" : "启用"}
-                      </button>
-                      <button
-                        disabled={!!busy}
-                        onClick={() => void change(node, true)}
-                        aria-label={`重新登记节点 ${node.name}`}
-                      >
-                        重新登记
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                        <td>
+                          <strong>{node.name}</strong>
+                          <code className="block muted">{node.id}</code>
+                        </td>
+                        <td>
+                          <span
+                            className={
+                              "badge " +
+                              (!node.enabled
+                                ? ""
+                                : node.online
+                                  ? "ok"
+                                  : "danger")
+                            }
+                          >
+                            <span
+                              className={
+                                "status-dot " +
+                                (!node.enabled
+                                  ? "neutral"
+                                  : node.online
+                                    ? "ok"
+                                    : "danger")
+                              }
+                            />
+                            {nodeLabel(node)}
+                          </span>
+                        </td>
+                        <td>
+                          <span>组 {node.groups.join("、") || "无"}</span>
+                          <small className="block">
+                            <span
+                              className={
+                                "badge " +
+                                (node.pending_authorization ? "warn" : "ok")
+                              }
+                            >
+                              {node.pending_authorization
+                                ? "等待分配授权"
+                                : "已授权"}
+                            </span>
+                          </small>
+                          <small className="block">
+                            项目 {node.projects.join("、") || "无"}
+                          </small>
+                          <small className="block">
+                            排除 {node.excluded_projects.join("、") || "无"}
+                          </small>
+                          <small className="block">
+                            环境 {node.environments.join("、") || "未授权"}
+                          </small>
+                        </td>
+                        <td>
+                          <span className="mono">
+                            {node.agent_version || "未登记"}
+                          </span>
+                          <small className="block muted">
+                            {node.platform || "—"} · Docker{" "}
+                            {node.last_seen
+                              ? node.docker_available
+                                ? "可用"
+                                : "不可用"
+                              : "未知"}
+                          </small>
+                        </td>
+                        <td>
+                          <NodeResources node={node} unavailable={!!error} />
+                        </td>
+                        <td className="tnum">{remoteDate(node.last_seen)}</td>
+                        <td>
+                          <div className="actions">
+                            <button
+                              className={
+                                "sm" +
+                                (node.pending_authorization ? " primary" : "")
+                              }
+                              disabled={!!busy}
+                              onClick={() => setEditing(node)}
+                              aria-label={`${node.pending_authorization ? "分配授权" : "编辑节点"} ${node.name}`}
+                            >
+                              {node.pending_authorization
+                                ? "分配授权"
+                                : "编辑授权"}
+                            </button>
+                            <button
+                              disabled={!!busy}
+                              className={
+                                "sm" + (node.enabled ? " danger" : "")
+                              }
+                              onClick={() => void change(node, false)}
+                              aria-label={`${node.enabled ? "禁用" : "启用"}节点 ${node.name}`}
+                            >
+                              {node.enabled ? "禁用" : "启用"}
+                            </button>
+                            <button
+                              className="text-button sm"
+                              disabled={!!busy}
+                              onClick={() => void change(node, true)}
+                              aria-label={`重新登记节点 ${node.name}`}
+                            >
+                              重新登记
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!shown.length && <p className="list-empty">没有匹配的部署节点</p>}
+              </div>
+            </section>
+          );
+        })()
       ) : (
         <div className="empty">
           <h3>暂无部署节点</h3>

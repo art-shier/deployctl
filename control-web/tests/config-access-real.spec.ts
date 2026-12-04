@@ -46,9 +46,7 @@ test("real group configuration inheritance, credential edits, reveal and revoke"
   await page.getByRole("button", { name: "新增环境" }).click();
   await page.getByLabel("环境名称").fill("prod");
   await page.getByRole("button", { name: "创建环境", exact: true }).click();
-  const business = page.locator("section.panel").filter({
-    has: page.getByRole("heading", { name: "业务变量", exact: true }),
-  });
+  const business = page.getByRole("region", { name: "业务变量", exact: true });
   await business.getByRole("button", { name: "添加变量" }).click();
   await page.getByLabel("业务变量变量名 1").fill("TEXT");
   await page.getByLabel("业务变量值 1").fill("group-default");

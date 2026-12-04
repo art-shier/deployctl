@@ -215,9 +215,13 @@ test("multi-service state and selected database logs stay separate", async ({
   page,
 }) => {
   const queries = await fixture(page, true);
+  await page.getByRole("button", { name: "打开发起部署抽屉" }).click();
   await page.getByLabel("部署版本").selectOption("v3");
   await page.getByText("查看版本镜像（2 个组件）", { exact: true }).click();
   await expect(page.getByText(/节点 ctl 至少 1.20.0/)).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("dialog").getByLabel("主机端口")).toBeFocused();
+  await page.keyboard.press("Escape");
   await page.getByText("服务状态", { exact: true }).click();
   await expect(
     page.getByText("postgres", { exact: true }).first(),

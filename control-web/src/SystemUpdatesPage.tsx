@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
   useEffect,
   useCallback,
@@ -169,6 +170,24 @@ export function SystemUpdatesPage({ Dialog }: { Dialog: DialogType }) {
   const [draft, setDraft] = useState<UpdateDraft | null>(
     () => submission.draft,
   );
+  // Fleet filters & pagination
+  const [nodeFilter, setNodeFilter] = useState<
+    "all" | "eligible" | "uptodate" | "blocked"
+  >("all");
+  const [nodeQuery, setNodeQuery] = useState("");
+  const [curVerFilter, setCurVerFilter] = useState("");
+  const [fleetPage, setFleetPage] = useState(1);
+
+  // Catalog filters & pagination
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [catalogSourceFilter, setCatalogSourceFilter] = useState("");
+  const [catalogPage, setCatalogPage] = useState(1);
+
+  // Jobs filter
+  const [jobFilter, setJobFilter] = useState<
+    "all" | "active" | "needs_attention" | "succeeded" | "failed"
+  >("all");
+
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
@@ -301,6 +320,113 @@ export function SystemUpdatesPage({ Dialog }: { Dialog: DialogType }) {
       ? eligibility(target.updater, version, state.jobs, target.node)
       : "尚未配置更新服务";
   };
+  const nodeTargets = targets.filter((target) => target.kind === "node");
+  const classifyNode = (
+    target: Target,
+  ): { cat: "eligible" | "uptodate" | "blocked"; why: string } => {
+    const why = reason(target);
+    if (!why) return { cat: "eligible", why: "" };
+    if (
+      target.updater &&
+      version &&
+      why === "需要高于当前版本的兼容版本" &&
+      version.replace(/^v/, "") ===
+        target.updater.current_version.replace(/^v/, "") &&
+      target.updater.online &&
+      target.updater.ready
+    ) {
+      return { cat: "uptodate", why };
+    }
+    return { cat: "blocked", why };
+  };
+
+  const evaluatedNodes = nodeTargets.map((target) => ({
+    target,
+    ...classifyNode(target),
+  }));
+  const eligibleNodes = evaluatedNodes.filter((x) => x.cat === "eligible");
+  const uptodateNodes = evaluatedNodes.filter((x) => x.cat === "uptodate");
+  const blockedNodes = evaluatedNodes.filter((x) => x.cat === "blocked");
+
+  const currentVersions = [
+    ...new Set(
+      nodeTargets
+        .map((t) => t.updater?.current_version || t.node?.agent_version || "")
+        .filter(Boolean),
+    ),
+  ].sort();
+
+  const filteredNodes = evaluatedNodes.filter(({ target, cat }) => {
+    if (nodeFilter !== "all" && cat !== nodeFilter) return false;
+    const curVer =
+      target.updater?.current_version || target.node?.agent_version || "";
+    if (curVerFilter && curVer !== curVerFilter) return false;
+    const q = nodeQuery.trim().toLowerCase();
+    if (
+      q &&
+      !`${target.name} ${target.target_id} ${target.updater?.platform || ""} ${curVer}`
+        .toLowerCase()
+        .includes(q)
+    )
+      return false;
+    return true;
+  });
+
+  const selectableNodes = filteredNodes
+    .filter((node) => node.cat === "eligible")
+    .slice(0, 50);
+  const fleetPageSize = 10;
+  const fleetPages = Math.max(
+    1,
+    Math.ceil(filteredNodes.length / fleetPageSize),
+  );
+  const currentFleetPage = Math.min(fleetPage, fleetPages);
+  const shownNodes = filteredNodes.slice(
+    (currentFleetPage - 1) * fleetPageSize,
+    currentFleetPage * fleetPageSize,
+  );
+
+  // Catalog tab filtering & pagination
+  const filteredReleases = releases.filter((release) => {
+    const src = release.registration_source || "imported";
+    if (catalogSourceFilter && src !== catalogSourceFilter) return false;
+    const q = catalogQuery.trim().toLowerCase();
+    if (
+      q &&
+      !`${release.version} ${release.cli_sha256} ${release.server_sha256}`
+        .toLowerCase()
+        .includes(q)
+    )
+      return false;
+    return true;
+  });
+  const catalogPageSize = 10;
+  const catalogPages = Math.max(
+    1,
+    Math.ceil(filteredReleases.length / catalogPageSize),
+  );
+  const currentCatalogPage = Math.min(catalogPage, catalogPages);
+  const shownReleases = filteredReleases.slice(
+    (currentCatalogPage - 1) * catalogPageSize,
+    currentCatalogPage * catalogPageSize,
+  );
+
+  // Jobs tab filtering
+  const filteredJobs = state.jobs.filter((job) => {
+    if (jobFilter === "active")
+      return ["queued", "leased", "running"].includes(job.status);
+    if (jobFilter === "needs_attention")
+      return job.status === "needs_attention";
+    if (jobFilter === "succeeded") return job.status === "succeeded";
+    if (jobFilter === "failed")
+      return (
+        job.status === "failed" ||
+        job.status === "rolled_back" ||
+        job.status === "cancelled"
+      );
+    return true;
+  });
+
   const chosen = targets.filter(
     (target) =>
       target.kind === "node" &&
@@ -596,7 +722,37 @@ export function SystemUpdatesPage({ Dialog }: { Dialog: DialogType }) {
               )}
             </div>
           )}
-          {releases.length > 0 && (
+          <div className="list-filters">
+            {" "}
+            <input
+              aria-label="搜索系统版本"
+              placeholder="搜索版本号或 SHA-256…"
+              value={catalogQuery}
+              onChange={(e) => {
+                setCatalogQuery(e.target.value);
+                setCatalogPage(1);
+              }}
+            />
+            {catalog?.source === "registered" && (
+              <select
+                aria-label="按登记来源筛选"
+                value={catalogSourceFilter}
+                onChange={(e) => {
+                  setCatalogSourceFilter(e.target.value);
+                  setCatalogPage(1);
+                }}
+              >
+                <option value="">全部来源</option>
+                <option value="pipeline">流水线登记</option>
+                <option value="manual">手动登记</option>
+                <option value="imported">历史清单导入</option>
+              </select>
+            )}
+          </div>
+          {releases.length > 0 && !shownReleases.length && (
+            <p className="list-empty">暂无匹配的版本记录。</p>
+          )}
+          {shownReleases.length > 0 && (
             <div
               className="table-wrap update-catalog-list"
               tabIndex={0}
@@ -613,7 +769,7 @@ export function SystemUpdatesPage({ Dialog }: { Dialog: DialogType }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {releases.map((release) => (
+                  {shownReleases.map((release) => (
                     <tr
                       key={release.version}
                       className={
@@ -641,6 +797,32 @@ export function SystemUpdatesPage({ Dialog }: { Dialog: DialogType }) {
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+          {catalogPages > 1 && (
+            <div className="table-footer">
+              <span className="small muted tnum">
+                第 {currentCatalogPage} / {catalogPages} 页 · 共{" "}
+                {filteredReleases.length} 个版本
+              </span>
+              <div className="actions">
+                <button
+                  className="sm"
+                  disabled={currentCatalogPage <= 1}
+                  onClick={() => setCatalogPage(currentCatalogPage - 1)}
+                >
+                  <ChevronLeft size={14} />
+                  上一页
+                </button>
+                <button
+                  className="sm"
+                  disabled={currentCatalogPage >= catalogPages}
+                  onClick={() => setCatalogPage(currentCatalogPage + 1)}
+                >
+                  下一页
+                  <ChevronRight size={14} />
+                </button>
+              </div>
             </div>
           )}
           {catalogNotice && (
@@ -775,6 +957,96 @@ export function SystemUpdatesPage({ Dialog }: { Dialog: DialogType }) {
             </div>
           ) : (
             <>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="sm"
+                  disabled={
+                    locked ||
+                    !selectableNodes.length ||
+                    catalogBusy ||
+                    catalogUnavailable ||
+                    !!loadError
+                  }
+                  onClick={() =>
+                    setSelected(
+                      selectableNodes.map((x) => x.target.updater!.id),
+                    )
+                  }
+                >
+                  全选可更新 ({selectableNodes.length})
+                </button>
+                {selected.length > 0 && (
+                  <button
+                    type="button"
+                    className="text-button sm"
+                    disabled={locked}
+                    onClick={() => setSelected([])}
+                  >
+                    清空已选
+                  </button>
+                )}
+              </div>
+
+              <div className="table-toolbar">
+                <div
+                  className="seg-pills"
+                  role="group"
+                  aria-label="节点更新筛选"
+                >
+                  {(
+                    [
+                      ["all", `全部 (${nodeTargets.length})`],
+                      ["eligible", `可更新 (${eligibleNodes.length})`],
+                      ["uptodate", `已最新 (${uptodateNodes.length})`],
+                      ["blocked", `阻塞 (${blockedNodes.length})`],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={nodeFilter === id ? "active" : ""}
+                      onClick={() => {
+                        setNodeFilter(id);
+                        setFleetPage(1);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="list-filters">
+                  {currentVersions.length > 1 && (
+                    <select
+                      aria-label="按当前版本筛选节点"
+                      value={curVerFilter}
+                      onChange={(e) => {
+                        setCurVerFilter(e.target.value);
+                        setFleetPage(1);
+                      }}
+                      style={{ width: 145 }}
+                    >
+                      <option value="">全部当前版本</option>
+                      {currentVersions.map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <input
+                    aria-label="搜索更新节点"
+                    placeholder="搜索节点名或平台…"
+                    value={nodeQuery}
+                    onChange={(e) => {
+                      setNodeQuery(e.target.value);
+                      setFleetPage(1);
+                    }}
+                    style={{ width: 200 }}
+                  />
+                </div>
+              </div>
+
               <div className="table-wrap">
                 <table aria-label="Agent 节点更新">
                   <thead>
@@ -788,73 +1060,98 @@ export function SystemUpdatesPage({ Dialog }: { Dialog: DialogType }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {targets
-                      .filter((t) => t.kind === "node")
-                      .map((target) => {
-                        const updater = target.updater;
-                        const why = reason(target);
-                        return (
-                          <tr key={target.target_id}>
-                            <td>
-                              <input
-                                type="checkbox"
-                                aria-label={`选择 ${target.name}`}
-                                checked={
-                                  !!updater && selected.includes(updater.id)
-                                }
-                                disabled={
-                                  !updater ||
-                                  locked ||
-                                  (!selected.includes(updater.id) &&
-                                    (!!why ||
-                                      catalogBusy ||
-                                      catalogUnavailable ||
-                                      !!loadError ||
-                                      selected.length >= 50))
-                                }
-                                onChange={(e) => {
-                                  if (updater)
-                                    setSelected((current) =>
-                                      e.target.checked
-                                        ? [...current, updater.id]
-                                        : current.filter(
-                                            (id) => id !== updater.id,
-                                          ),
-                                    );
-                                }}
-                              />
-                            </td>
-                            <td>
-                              <strong>{target.name}</strong>
-                              <div className="muted small">IP：未上报</div>
-                            </td>
-                            <td>
-                              {updater?.current_version ||
-                                target.node?.agent_version ||
-                                "尚未上报"}
-                            </td>
-                            <td>{lastSuccess("node", target.target_id)}</td>
-                            <td>
-                              {progress("node", target.target_id)}
-                              {taskActions("node", target.target_id)}
-                            </td>
-                            <td>
-                              <span className="badge">
-                                {updater?.online ? "在线" : "未连接"}
-                              </span>
-                              <div className="muted small">
-                                {why || "可更新"}
-                              </div>
-                              <button onClick={() => setSetup(target)}>
-                                更新说明
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
+                    {shownNodes.map(({ target, why }) => {
+                      const updater = target.updater;
+
+                      return (
+                        <tr key={target.target_id}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              aria-label={`选择 ${target.name}`}
+                              checked={
+                                !!updater && selected.includes(updater.id)
+                              }
+                              disabled={
+                                !updater ||
+                                locked ||
+                                (!selected.includes(updater.id) &&
+                                  (!!why ||
+                                    catalogBusy ||
+                                    catalogUnavailable ||
+                                    !!loadError ||
+                                    selected.length >= 50))
+                              }
+                              onChange={(e) => {
+                                if (updater)
+                                  setSelected((current) =>
+                                    e.target.checked
+                                      ? [...current, updater.id]
+                                      : current.filter(
+                                          (id) => id !== updater.id,
+                                        ),
+                                  );
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <strong>{target.name}</strong>
+                            <div className="muted small">IP：未上报</div>
+                          </td>
+                          <td>
+                            {updater?.current_version ||
+                              target.node?.agent_version ||
+                              "尚未上报"}
+                          </td>
+                          <td>{lastSuccess("node", target.target_id)}</td>
+                          <td>
+                            {progress("node", target.target_id)}
+                            {taskActions("node", target.target_id)}
+                          </td>
+                          <td>
+                            <span className="badge">
+                              {updater?.online ? "在线" : "未连接"}
+                            </span>
+                            <div className="muted small">{why || "可更新"}</div>
+                            <button onClick={() => setSetup(target)}>
+                              更新说明
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
+              {fleetPages > 1 && (
+                <div className="table-footer">
+                  <span className="small muted tnum">
+                    第 {currentFleetPage} / {fleetPages} 页 · 共{" "}
+                    {filteredNodes.length} 个匹配节点
+                  </span>
+                  <div className="actions">
+                    <button
+                      className="sm"
+                      disabled={currentFleetPage <= 1}
+                      onClick={() => setFleetPage(currentFleetPage - 1)}
+                    >
+                      <ChevronLeft size={14} />
+                      上一页
+                    </button>
+                    <button
+                      className="sm"
+                      disabled={currentFleetPage >= fleetPages}
+                      onClick={() => setFleetPage(currentFleetPage + 1)}
+                    >
+                      下一页
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {nodes.length > 0 && !shownNodes.length && (
+                <p className="update-empty">没有匹配的节点。</p>
+              )}
               {!nodes.length && (
                 <p className="update-empty muted">
                   暂无 Agent 节点，请先在“部署节点”接入设备。
@@ -889,7 +1186,29 @@ export function SystemUpdatesPage({ Dialog }: { Dialog: DialogType }) {
           className="panel form-stack update-history-panel"
         >
           <h2>更新历史</h2>
-          {!state.jobs.length ? (
+          <div className="seg-pills" role="group" aria-label="更新任务筛选">
+            {(
+              [
+                ["all", "全部"],
+                ["active", "进行中 / 排队"],
+                ["needs_attention", "需要人工处理"],
+                ["succeeded", "成功"],
+                ["failed", "回滚 / 失败 / 取消"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={jobFilter === id ? "active" : ""}
+                onClick={() => setJobFilter(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {state.jobs.length > 0 && !filteredJobs.length ? (
+            <p className="update-empty">没有匹配的任务。</p>
+          ) : !state.jobs.length ? (
             <div className="update-empty">
               <h3>暂无更新任务</h3>
               <p className="muted">
@@ -908,7 +1227,7 @@ export function SystemUpdatesPage({ Dialog }: { Dialog: DialogType }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {state.jobs.map((job) => (
+                  {filteredJobs.map((job) => (
                     <tr key={job.id}>
                       <td>
                         <strong>

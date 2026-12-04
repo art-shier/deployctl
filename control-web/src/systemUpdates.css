@@ -81,7 +81,7 @@
   z-index: 1;
 }
 .selected-release {
-  background: #eff6ff;
+  background: var(--bg-surface-active);
 }
 .update-step-actions {
   display: flex;

@@ -235,6 +235,7 @@ test("mobile Agent page fits screen and explains installation, roles and example
   await expect(page.getByLabel("离线 CLI 命令", { exact: true })).toHaveValue(
     /assets\/deployctl.pyz/,
   );
+  await page.getByRole("tab", { name: "Windows PowerShell" }).click();
   await expect(
     page.getByLabel("Windows PowerShell CLI 命令", { exact: true }),
   ).toHaveValue(
@@ -243,6 +244,7 @@ test("mobile Agent page fits screen and explains installation, roles and example
   expect(
     await page.getByLabel("Agent 交接提示词", { exact: true }).inputValue(),
   ).not.toContain("ctl()");
+  await page.getByRole("tab", { name: "官方安装与自更新" }).click();
   await expect(
     page.getByText(
       "仅官方安装器管理的 ctl 可以执行自更新。直接运行的 pyz 不使用此命令。",

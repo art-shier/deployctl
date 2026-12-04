@@ -1,19 +1,24 @@
+import { useDialogFocus } from "./useDialogFocus";
 import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowLeft,
-  ArrowUpRight,
   Box,
   Check,
+  ChevronLeft,
   ChevronRight,
   Clock,
   FolderGit2,
   KeyRound,
   LogOut,
+  Moon,
   Plus,
   RefreshCw,
+  Search,
+  Server,
   Settings2,
   ShieldCheck,
+  Sun,
   Terminal,
   Trash2,
   X,
@@ -165,36 +170,7 @@ function Modal({
   children: React.ReactNode;
   close: () => void;
 }) {
-  const closeRef = useRef(close);
-  closeRef.current = close;
-  useEffect(() => {
-    const original = document.activeElement as HTMLElement | null;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") closeRef.current();
-      if (e.key === "Tab") {
-        const nodes = [
-          ...document.querySelectorAll<HTMLElement>(
-            ".modal button,.modal input,.modal select,.modal textarea",
-          ),
-        ].filter((n) => !(n as HTMLInputElement).disabled);
-        const first = nodes[0],
-          last = nodes[nodes.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last?.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first?.focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", handler);
-    document.querySelector<HTMLElement>(".modal input,.modal button")?.focus();
-    return () => {
-      document.removeEventListener("keydown", handler);
-      original?.focus();
-    };
-  }, []);
+  const panel = useDialogFocus(true, close);
   return (
     <div
       className="overlay"
@@ -204,6 +180,8 @@ function Modal({
     >
       <section
         className="modal"
+        ref={panel}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -227,6 +205,10 @@ function App() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [page, setPage] = useState(location.hash.slice(1) || "groups");
+  const [dark, setDark] = useState(false);
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  }, [dark]);
   const check = () => {
     setSession("loading");
     setSessionError("");
@@ -347,51 +329,85 @@ function App() {
   const selected = page.startsWith("project/") ? page.split("/")[1] : null;
   const groupSlug = page.startsWith("group/") ? page.split("/")[1] : undefined;
   const inGroups = page === "groups" || !!groupSlug || !!selected;
+  const breadcrumbLabel =
+    page === "groups"
+      ? "项目组"
+      : groupSlug
+        ? `项目组 / ${groupSlug}`
+        : selected
+          ? `项目 / ${selected}`
+          : page === "projects"
+            ? "全部项目"
+            : page === "tokens"
+              ? "组凭据"
+              : page === "audit"
+                ? "审计记录"
+                : page === "nodes"
+                  ? "部署节点"
+                  : page === "agent"
+                    ? "Agent 接入"
+                    : page === "system-updates"
+                      ? "系统更新"
+                      : "部署管理台";
   return (
     <div className="app-layout">
       <aside className="sidebar">
-        <a className="brand" href="#groups">
-          <Terminal size={22} />
-          <span>
-            ctl<span className="brand-dot">.</span>
-          </span>
-        </a>
-        <p className="sidebar-label">部署工作台</p>
+        <div className="sidebar-brand">
+          <a className="brand" href="#groups">
+            <span className="brand-mark">
+              <Terminal size={15} />
+            </span>
+            <span>
+              ctl<span className="brand-dot">.</span>
+            </span>
+          </a>
+        </div>
         <nav aria-label="主导航">
-          <a href="#groups" className={inGroups ? "active" : ""}>
-            <FolderGit2 size={18} />
-            项目组
-          </a>
-          <a href="#projects" className={page === "projects" ? "active" : ""}>
-            <Box size={18} />
-            全部项目
-          </a>
-          <a href="#tokens" className={page === "tokens" ? "active" : ""}>
-            <KeyRound size={18} />
-            组凭据
-          </a>
-          <a href="#audit" className={page === "audit" ? "active" : ""}>
-            <Clock size={18} />
-            审计
-          </a>
-          <a href="#nodes" className={page === "nodes" ? "active" : ""}>
-            <Box size={18} />
-            部署节点
-          </a>
-          <a href="#agent" className={page === "agent" ? "active" : ""}>
-            <Terminal size={18} />
-            Agent 接入
-          </a>
-          <a
-            href="#system-updates"
-            className={page === "system-updates" ? "active" : ""}
-          >
-            <RefreshCw size={18} />
-            系统更新
-          </a>
+          <div className="nav-section">
+            <p className="sidebar-label">交付管理</p>
+            <a href="#groups" className={inGroups ? "active" : ""}>
+              <FolderGit2 size={16} />
+              项目组
+            </a>
+            <a href="#projects" className={page === "projects" ? "active" : ""}>
+              <Box size={16} />
+              全部项目
+            </a>
+          </div>
+          <div className="nav-section">
+            <p className="sidebar-label">基础设施</p>
+            <a href="#nodes" className={page === "nodes" ? "active" : ""}>
+              <Server size={16} />
+              部署节点
+            </a>
+            <a
+              href="#system-updates"
+              className={page === "system-updates" ? "active" : ""}
+            >
+              <RefreshCw size={16} />
+              系统更新
+            </a>
+          </div>
+          <div className="nav-section">
+            <p className="sidebar-label">安全与集成</p>
+            <a href="#tokens" className={page === "tokens" ? "active" : ""}>
+              <KeyRound size={16} />
+              组凭据
+            </a>
+            <a href="#agent" className={page === "agent" ? "active" : ""}>
+              <Terminal size={16} />
+              Agent 接入
+            </a>
+            <a href="#audit" className={page === "audit" ? "active" : ""}>
+              <Clock size={16} />
+              审计
+            </a>
+          </div>
         </nav>
         <div className="sidebar-account">
-          <ShieldCheck size={17} />
+          <span className="sidebar-account-avatar">
+            <ShieldCheck size={16} />
+          </span>
           <div>
             <strong>超级管理员</strong>
             <span>管理所有项目组</span>
@@ -400,11 +416,26 @@ function App() {
       </aside>
       <div className="app-workspace">
         <header className="workspace-topbar">
-          <span>部署管理台</span>
-          <button className="text-button" aria-label="退出" onClick={logout}>
-            <LogOut size={16} />
-            退出
-          </button>
+          <div className="topbar-breadcrumb">
+            <span>工作台</span>
+            <span>/</span>
+            <span className="current">{breadcrumbLabel}</span>
+          </div>
+          <div className="topbar-actions">
+            <button
+              className="text-button sm"
+              type="button"
+              aria-label={dark ? "切换浅色主题" : "切换深色主题"}
+              onClick={() => setDark((v) => !v)}
+            >
+              {dark ? <Sun size={15} /> : <Moon size={15} />}
+              {dark ? "浅色" : "深色"}
+            </button>
+            <button className="text-button sm" aria-label="退出" onClick={logout}>
+              <LogOut size={15} />
+              退出
+            </button>
+          </div>
         </header>
         <main className="main">
           <ErrorMessage text={error} />
@@ -1385,74 +1416,106 @@ function VariableEditor({
   inherited?: MaskedVariable[];
   source?: string;
 }) {
+  const [query, setQuery] = useState("");
+  const inheritedList = inheritedRows(rows, inherited);
+  const q = query.trim().toLowerCase();
+  const visibleRows = rows
+    .map((row, index) => ({ row, index }))
+    .filter(({ row }) => !q || row.key.toLowerCase().includes(q));
+  const visibleInherited = inheritedList.filter(
+    (item) => !q || item.key.toLowerCase().includes(q),
+  );
+  const totalCount = rows.length + inheritedList.length;
   return (
-    <section className="panel">
-      <div className="section-heading">
+    <section className="data-panel" aria-label={title} style={{ marginBottom: 16 }}>
+      <div className="data-panel-heading" style={{ flexWrap: "wrap" }}>
         <div>
-          <h3>{title}</h3>
-          <p className="muted small">{detail}</p>
+          <h3>
+            {title}
+            {totalCount > 0 && <span className="count">{totalCount}</span>}
+          </h3>
+          <p className="muted small" style={{ marginTop: 2, fontWeight: 400 }}>
+            {detail}
+          </p>
         </div>
-        <button
-          className="text-button"
-          onClick={() =>
-            setRows([
-              ...rows,
-              { key: "", value: "", secret: false, operation: "set" },
-            ])
-          }
-        >
-          <Plus size={16} />
-          添加变量
-        </button>
+        <div className="toolbar-actions">
+          {totalCount > 0 && (
+            <label className="search-field" style={{ width: 200 }}>
+              <Search size={14} />
+              <input
+                aria-label={`搜索${title}`}
+                placeholder="搜索变量名…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+          )}
+          <button
+            type="button"
+            className="sm"
+            onClick={() => {
+              setQuery("");
+              setRows([
+                ...rows,
+                { key: "", value: "", secret: false, operation: "set" },
+              ]);
+            }}
+          >
+            <Plus size={15} />
+            添加变量
+          </button>
+        </div>
       </div>
-      {rows.length ? (
+      {(visibleRows.length > 0 || visibleInherited.length > 0) && (
+        <div className="var-table-head">
+          <span>{source ? "项目自有 / 继承变量" : "变量名"}</span>
+          <span>变量值</span>
+          <span>秘密属性</span>
+          <span style={{ textAlign: "right" }}>操作</span>
+        </div>
+      )}
+      {visibleRows.length ? (
         <div className="variable-list">
-          {rows.map((row, index) => (
+          {visibleRows.map(({ row, index }) => (
             <div
               key={index}
               className={
                 "variable-row " + (row.operation === "remove" ? "removed" : "")
               }
             >
-              <label>
-                {source ? "项目自有 · 变量名" : "变量名"}
-                <input
-                  aria-label={title + "变量名 " + (index + 1)}
-                  className="mono"
-                  value={row.key}
-                  disabled={!!row.original || row.operation === "remove"}
-                  placeholder="KEY"
-                  onChange={(e) =>
-                    setRows(editRow(rows, index, { key: e.target.value }))
-                  }
-                />
-              </label>
-              <label>
-                值
-                <input
-                  aria-label={title + "值 " + (index + 1)}
-                  type={row.secret ? "password" : "text"}
-                  value={row.value}
-                  disabled={
-                    row.operation === "remove" ||
-                    (row.secret && row.operation === "keep")
-                  }
-                  placeholder={
-                    row.secret && row.operation === "keep"
-                      ? "已配置 · 保持原值"
-                      : "允许空值"
-                  }
-                  autoComplete="off"
-                  onChange={(e) =>
-                    setRows(
-                      editRow(rows, index, {
-                        value: e.target.value,
-                        operation: "set",
-                      }),
-                    )
-                  }
-                />
-              </label>
+              <input
+                aria-label={title + "变量名 " + (index + 1)}
+                className="mono"
+                value={row.key}
+                disabled={!!row.original || row.operation === "remove"}
+                placeholder="KEY"
+                onChange={(e) =>
+                  setRows(editRow(rows, index, { key: e.target.value }))
+                }
+              />
+              <input
+                aria-label={title + "值 " + (index + 1)}
+                type={row.secret ? "password" : "text"}
+                value={row.value}
+                disabled={
+                  row.operation === "remove" ||
+                  (row.secret && row.operation === "keep")
+                }
+                placeholder={
+                  row.secret && row.operation === "keep"
+                    ? "已配置 · 保持原值"
+                    : "允许空值"
+                }
+                autoComplete="off"
+                onChange={(e) =>
+                  setRows(
+                    editRow(rows, index, {
+                      value: e.target.value,
+                      operation: "set",
+                    }),
+                  )
+                }
+              />
               <div className="variable-options">
                 <label className="checkbox">
                   <input
@@ -1469,7 +1532,8 @@ function VariableEditor({
                 </label>
                 {row.secret && row.original && row.operation !== "remove" && (
                   <button
-                    className="link-button"
+                    type="button"
+                    className="link-button small"
                     onClick={() =>
                       setRows(
                         editRow(rows, index, {
@@ -1483,34 +1547,37 @@ function VariableEditor({
                   </button>
                 )}
               </div>
-              <button
-                className="icon-button"
-                aria-label={
-                  (row.operation === "remove" ? "恢复 " : "删除 ") +
-                  (row.key || "变量")
-                }
-                onClick={() => setRows(toggleRemoval(rows, index))}
-              >
-                {row.operation === "remove" ? (
-                  <RefreshCw size={16} />
-                ) : (
-                  <Trash2 size={16} />
-                )}
-              </button>
+              <div style={{ textAlign: "right" }}>
+                <button
+                  type="button"
+                  className="icon-button danger"
+                  aria-label={
+                    (row.operation === "remove" ? "恢复 " : "删除 ") +
+                    (row.key || "变量")
+                  }
+                  onClick={() => setRows(toggleRemoval(rows, index))}
+                >
+                  {row.operation === "remove" ? (
+                    <RefreshCw size={15} />
+                  ) : (
+                    <Trash2 size={15} />
+                  )}
+                </button>
+              </div>
             </div>
           ))}
         </div>
-      ) : (
+      ) : !q ? (
         <p className="muted small panel-empty">
-          {source && inheritedRows(rows, inherited).length
+          {source && inheritedList.length
             ? "尚无项目自有变量，当前使用下方的组配置。"
             : "尚未配置变量。添加后，下次部署会自动获取。"}
         </p>
-      )}
-      {inheritedRows(rows, inherited).map((value) => (
+      ) : null}
+      {visibleInherited.map((value) => (
         <div className="inherited-variable" key={value.key}>
           <div>
-            <code>{value.key}</code>
+            <code style={{ fontWeight: 600 }}>{value.key}</code>
             <small className="block muted">继承自项目组 {source}</small>
           </div>
           <span className="mono">
@@ -1520,15 +1587,22 @@ function VariableEditor({
                 ? "（空值）"
                 : value.value}
           </span>
-          <button
-            className="text-button"
-            onClick={() => setRows(overrideVariable(rows, value))}
-            aria-label={`覆盖 ${value.key}`}
-          >
-            项目覆盖
-          </button>
+          <span className="xs muted">{value.secret ? "秘密" : "明文"}</span>
+          <div style={{ textAlign: "right" }}>
+            <button
+              type="button"
+              className="sm"
+              onClick={() => setRows(overrideVariable(rows, value))}
+              aria-label={`覆盖 ${value.key}`}
+            >
+              项目覆盖
+            </button>
+          </div>
         </div>
       ))}
+      {q && !visibleRows.length && !visibleInherited.length && (
+        <p className="muted small panel-empty">没有匹配的变量名</p>
+      )}
     </section>
   );
 }
@@ -1816,16 +1890,41 @@ function EnvironmentEditor({
         </section>
       )}
       <div className="save-bar">
-        <p className="small muted">
-          {dirty ? "有未保存的修改。" : ""}保存配置不会重启正在运行的服务。
-        </p>
-        <button
-          className="primary"
-          disabled={busy || !!conflict}
-          onClick={requestSave}
-        >
-          审阅并保存
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {dirty && (
+            <span className="badge warn">
+              <span className="status-dot warn" />
+              有未保存的修改
+            </span>
+          )}
+          <p className="small muted">保存配置不会重启正在运行的服务。</p>
+        </div>
+        <div className="actions">
+          {dirty && (
+            <button
+              type="button"
+              className="text-button sm"
+              disabled={busy}
+              onClick={() => {
+                if (!data) return;
+                setRuntime(draftRows(data.runtime_env));
+                setParams(draftRows(data.install_params));
+                setDefaults(data.deployment_defaults || {});
+                setTarget(data.target_version || "stable");
+                setErr("");
+              }}
+            >
+              放弃修改
+            </button>
+          )}
+          <button
+            className="primary"
+            disabled={busy || !!conflict}
+            onClick={requestSave}
+          >
+            审阅并保存
+          </button>
+        </div>
       </div>
       {preview && (
         <Modal title="确认配置变更" close={() => setPreview(false)}>
@@ -1860,7 +1959,10 @@ function TokensView({ group }: { group?: Group }) {
     [saved, setSaved] = useState(""),
     [fresh, setFresh] = useState(""),
     [err, setErr] = useState(""),
-    [revoking, setRevoking] = useState("");
+    [revoking, setRevoking] = useState(""),
+    [search, setSearch] = useState(""),
+    [roleFilter, setRoleFilter] = useState(""),
+    [statusFilter, setStatusFilter] = useState("");
   useDirtyGuard(formDirty);
   const revoke = async (t: Token) => {
     if (
@@ -1880,9 +1982,24 @@ function TokensView({ group }: { group?: Group }) {
       setRevoking("");
     }
   };
-  const items = data.filter(
+  const allItems = data.filter(
     (t) => !t.revoked && (!group || t.groups?.includes(group.slug)),
   );
+  const items = allItems.filter((t) => {
+    const expired = new Date(t.expires_at) < new Date();
+    if (roleFilter && t.role !== roleFilter) return false;
+    if (statusFilter === "valid" && expired) return false;
+    if (statusFilter === "expired" && !expired) return false;
+    const q = search.trim().toLowerCase();
+    if (
+      q &&
+      !`${t.name} ${t.id} ${tokenScopeLabel(t)} ${t.environments.join(" ")}`
+        .toLowerCase()
+        .includes(q)
+    )
+      return false;
+    return true;
+  });
   const closeForm = () => {
     if (!formDirty || confirm("关闭将丢弃未保存的凭据修改，继续？")) {
       setCreate(false);
@@ -1943,9 +2060,41 @@ function TokensView({ group }: { group?: Group }) {
       )}
       {loading ? (
         <Loading />
-      ) : items.length ? (
-        <div className="table-wrap">
-          <table className="credential-table">
+      ) : allItems.length ? (
+        <>
+          <div className="list-toolbar">
+            <div className="list-filters">
+              <input
+                aria-label="搜索凭据"
+                placeholder="搜索凭据名称、ID 或授权范围…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+              <select
+                aria-label="按权限筛选"
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+              >
+                <option value="">全部权限</option>
+                <option value="publisher">发布与配置读写</option>
+                <option value="deployer">部署</option>
+              </select>
+              <select
+                aria-label="按状态筛选"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+              >
+                <option value="">全部状态</option>
+                <option value="valid">有效</option>
+                <option value="expired">已到期</option>
+              </select>
+            </div>
+            <span className="small muted tnum">
+              匹配 {items.length} / {allItems.length} 条
+            </span>
+          </div>
+          <div className="table-wrap">
+            <table className="credential-table">
             <thead>
               <tr>
                 <th>名称</th>
@@ -2027,7 +2176,9 @@ function TokensView({ group }: { group?: Group }) {
               ))}
             </tbody>
           </table>
+          {!items.length && <p className="list-empty">没有匹配的访问凭据</p>}
         </div>
+        </>
       ) : (
         <Empty
           title="还没有访问凭据"
@@ -2248,6 +2399,33 @@ function ReceiptsView({ slug }: { slug: string }) {
 }
 function AuditView() {
   const { data, loading, error, reload } = useData<Audit[]>("/audit", []);
+  const [search, setSearch] = useState("");
+  const [kind, setKind] = useState("");
+  const [page, setPage] = useState(1);
+  const filtered = data.filter((r) => {
+    if (kind === "environment" && !r.action.includes("env")) return false;
+    if (kind === "release" && !r.action.includes("release")) return false;
+    if (kind === "token" && !r.action.includes("token")) return false;
+    if (
+      kind === "deploy" &&
+      !r.action.includes("deploy") &&
+      !r.action.includes("node")
+    )
+      return false;
+    const q = search.trim().toLowerCase();
+    if (
+      q &&
+      !`${r.action} ${r.project} ${r.environment} ${r.keys?.join(" ") || ""} ${r.actor}`
+        .toLowerCase()
+        .includes(q)
+    )
+      return false;
+    return true;
+  });
+  const pageSize = 25;
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const current = Math.min(page, pages);
+  const shown = filtered.slice((current - 1) * pageSize, current * pageSize);
   return (
     <>
       <div className="page-heading">
@@ -2265,43 +2443,101 @@ function AuditView() {
       {loading ? (
         <Loading />
       ) : data.length ? (
-        <div className="table-wrap">
-          <table className="audit-table">
-            <thead>
-              <tr>
-                <th>操作</th>
-                <th>项目 / 环境</th>
-                <th>变更键名</th>
-                <th>操作者</th>
-                <th>时间</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.map((r) => (
-                <tr key={r.id}>
-                  <td data-label="操作">
-                    <code>{r.action}</code>
-                  </td>
-                  <td data-label="项目 / 环境">
-                    {r.project}
-                    {r.environment && " / " + r.environment}
-                  </td>
-                  <td className="muted" data-label="变更键名">
-                    {r.keys?.join(", ") || "—"}
-                  </td>
-                  <td data-label="操作者">
-                    <code>
-                      {r.actor === "owner" ? "管理员" : r.actor.slice(0, 8)}
-                    </code>
-                  </td>
-                  <td className="muted" data-label="时间">
-                    {date(r.created_at)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="list-toolbar">
+            <div className="list-filters">
+              <input
+                aria-label="筛选审计记录"
+                placeholder="筛选操作、项目、变更键名或操作者…"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+              />
+              <select
+                aria-label="按操作类型筛选"
+                value={kind}
+                onChange={(e) => {
+                  setKind(e.target.value);
+                  setPage(1);
+                }}
+              >
+                <option value="">全部操作类型</option>
+                <option value="environment">环境配置</option>
+                <option value="release">版本发布</option>
+                <option value="token">凭据与授权</option>
+                <option value="deploy">节点与部署</option>
+              </select>
+            </div>
+            <span className="small muted tnum">共 {filtered.length} 条记录</span>
+          </div>
+          <section className="data-panel">
+            <div className="table-wrap">
+              <table className="audit-table">
+                <thead>
+                  <tr>
+                    <th>操作</th>
+                    <th>项目 / 环境</th>
+                    <th>变更键名</th>
+                    <th>操作者</th>
+                    <th>时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((r) => (
+                    <tr key={r.id}>
+                      <td data-label="操作">
+                        <code className="code-chip">{r.action}</code>
+                      </td>
+                      <td data-label="项目 / 环境">
+                        {r.project}
+                        {r.environment && " / " + r.environment}
+                      </td>
+                      <td className="muted" data-label="变更键名">
+                        {r.keys?.join(", ") || "—"}
+                      </td>
+                      <td data-label="操作者">
+                        <code className="code-chip">
+                          {r.actor === "owner" ? "管理员" : r.actor.slice(0, 8)}
+                        </code>
+                      </td>
+                      <td className="muted tnum" data-label="时间">
+                        {date(r.created_at)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {!shown.length && <p className="list-empty">没有匹配的审计记录</p>}
+            </div>
+            {pages > 1 && (
+              <div className="table-footer">
+                <span className="small muted tnum">
+                  第 {current} / {pages} 页
+                </span>
+                <div className="actions">
+                  <button
+                    className="sm"
+                    disabled={current <= 1}
+                    onClick={() => setPage(current - 1)}
+                  >
+                    <ChevronLeft size={14} />
+                    上一页
+                  </button>
+                  <button
+                    className="sm"
+                    disabled={current >= pages}
+                    onClick={() => setPage(current + 1)}
+                  >
+                    下一页
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        </>
       ) : (
         <Empty
           title="暂无变更记录"
