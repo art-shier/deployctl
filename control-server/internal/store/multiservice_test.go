@@ -138,3 +138,48 @@ func TestMultiReleaseCapableAgentReceivesCompleteFrozenResolution(t *testing.T) 
 		t.Fatal("downgraded node started task", err)
 	}
 }
+
+func TestDeleteReleaseKeepsSharedDigestAndRetriesFailedCleanup(t *testing.T) {
+	s := fixture(t)
+	ctx := context.Background()
+	first := multiFixtureRelease()
+	second := multiFixtureRelease()
+	second.Version = "v2.0.1"
+	second.Images["api"] = "registry.example/notes@sha256:" + strings.Repeat("e", 64)
+	for _, r := range []domain.Release{first, second} {
+		if _, err := s.PublishRelease(ctx, r, true, "owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed := map[string]bool{}
+	unavailable := errors.New("registry unavailable")
+	err := s.DeleteRelease(ctx, "notes", first.Version, "owner", func(_ domain.Project, _, _ []string) error { return unavailable })
+	if !errors.Is(err, unavailable) {
+		t.Fatal(err)
+	}
+	pending, err := s.GetReleaseByVersion(ctx, "notes", first.Version)
+	if err != nil || pending.Status != "deleting" {
+		t.Fatal(pending, err)
+	}
+	remove := func(_ domain.Project, images, _ []string) error {
+		for _, image := range images {
+			removed[image] = true
+		}
+		return nil
+	}
+	if err = s.DeleteRelease(ctx, "notes", first.Version, "owner", remove); err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || !removed[first.Images["api"]] {
+		t.Fatalf("unexpected deletion: %v", removed)
+	}
+	if _, err = s.GetReleaseByVersion(ctx, "notes", first.Version); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if err = s.DeleteRelease(ctx, "notes", second.Version, "owner", remove); err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 3 || !removed[first.Images["postgres"]] {
+		t.Fatal(removed)
+	}
+}

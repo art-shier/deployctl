@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"github.com/art-shier/deployctl/control-server/internal/auth"
 	"github.com/art-shier/deployctl/control-server/internal/domain"
 )
+
+var ErrManifestMissing = errors.New("manifest missing")
 
 type Verifier struct {
 	InternalURL string
@@ -43,6 +46,9 @@ func (v Verifier) CheckManifestWithToken(ctx context.Context, image, allowedRepo
 		return domain.ErrInvalid
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return errors.Join(domain.ErrInvalid, ErrManifestMissing)
+	}
 	if res.StatusCode != http.StatusOK || res.Header.Get("Docker-Content-Digest") != pieces[1] {
 		return domain.ErrInvalid
 	}

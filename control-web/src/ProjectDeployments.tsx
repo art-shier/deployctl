@@ -1,3 +1,4 @@
+import { usePackageInfo } from "./PackageOverview";
 import { StackDetails } from "./StackDetails";
 import { useDialogFocus } from "./useDialogFocus";
 import { LogViewer, type LogTarget } from "./LogViewer";
@@ -40,8 +41,10 @@ const actionNames: Record<string, string> = {
 
 export function ProjectDeployments({
   project,
+  initialVersion = "",
   Dialog,
 }: {
+  initialVersion?: string;
   project: Project;
   Dialog: ComponentType<{
     title: string;
@@ -61,13 +64,13 @@ export function ProjectDeployments({
     node_id: "",
     environment: project.default_environment,
     action: "install",
-    version: "",
+    version: initialVersion,
     host_port: "",
     bind_address: "",
   });
   const [selectedNodes, setSelectedNodes] = useState<string[]>([]);
   const [selectedInstances, setSelectedInstances] = useState<string[]>([]);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(!!initialVersion);
   const [drawerNodeQuery, setDrawerNodeQuery] = useState("");
   const [drawerOnlineOnly, setDrawerOnlineOnly] = useState(false);
   const [taskFilter, setTaskFilter] = useState<
@@ -200,6 +203,13 @@ export function ProjectDeployments({
   const selectedRelease = releases.find(
     (release) => release.version === draft.version,
   );
+  const lookupEndpoint = drawerOpen && draft.action !== "rollback";
+  const packageState = usePackageInfo(
+    project.slug,
+    lookupEndpoint ? draft.version : undefined,
+    lookupEndpoint ? draft.environment : undefined,
+  );
+  const endpoint = packageState?.info?.endpoint;
   const environmentTasks = tasks.filter(
     (task) => task.environment === draft.environment,
   );
@@ -257,7 +267,13 @@ export function ProjectDeployments({
     setNotice("");
     try {
       const results = await submission.current.submit(
-        selectedNodes.map((node_id) => ({ ...draft, node_id })),
+        selectedNodes.map((node_id) => ({
+          ...draft,
+          ...(packageState?.info?.endpoint === null
+            ? { host_port: "", bind_address: "" }
+            : {}),
+          node_id,
+        })),
         (body) => api<DeploymentTask>(`${base}/tasks`, send("POST", body)),
       );
       if (mounted.current) {
@@ -1082,18 +1098,35 @@ export function ProjectDeployments({
                         min={1}
                         max={65535}
                         step={1}
-                        disabled={draft.action === "rollback"}
+                        disabled={
+                          draft.action === "rollback" ||
+                          packageState?.info?.endpoint === null
+                        }
                         value={draft.host_port}
                         onChange={(event) =>
                           update({ host_port: event.target.value })
                         }
                         placeholder="使用环境默认端口"
                       />
+                      {draft.action !== "rollback" && (
+                        <small className="muted">
+                          {endpoint
+                            ? `主机 ${draft.host_port || (draft.action === "upgrade" && selectedRelease?.schema_version !== 3 && endpoint.name === "app" ? "原绑定或 " + endpoint.host_port : endpoint.host_port)} → ${endpoint.service}:${endpoint.container_port}（${endpoint.name}）`
+                            : !draft.version
+                              ? "按环境目标版本的主入口映射"
+                              : packageState?.info
+                                ? "此版本未声明主入口"
+                                : packageState?.error}
+                        </small>
+                      )}
                     </label>
                     <label>
                       绑定地址
                       <input
-                        disabled={draft.action === "rollback"}
+                        disabled={
+                          draft.action === "rollback" ||
+                          packageState?.info?.endpoint === null
+                        }
                         value={draft.bind_address}
                         onChange={(event) =>
                           update({ bind_address: event.target.value })

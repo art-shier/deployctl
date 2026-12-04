@@ -47,11 +47,10 @@ import {
   overrideVariable,
   type DraftRow,
 } from "./environmentForm";
-import { ReleaseImages } from "./ReleaseImages";
 import { LandingPage } from "./LandingPage";
 import { CredentialForm } from "./CredentialForm";
 import { RemoveResource } from "./RemoveResource";
-import { ImagesView } from "./ImagesView";
+import { VersionList } from "./VersionList";
 import { GroupsView } from "./ProjectGroups";
 import { AgentAccess } from "./AgentAccessPage";
 import { NodesPage } from "./NodesPage";
@@ -960,7 +959,6 @@ const tabs = [
   ["releases", "版本"],
   ["deployments", "部署"],
   ["logs", "日志"],
-  ["images", "镜像管理"],
   ["environments", "环境配置"],
   ["receipts", "安装记录"],
 ] as const;
@@ -978,6 +976,7 @@ function ProjectView({
       reload,
     } = useData<Project | null>(`/projects/${slug}`, null),
     [tab, setTab] = useState("releases"),
+    [deployVersion, setDeployVersion] = useState(""),
     [edit, setEdit] = useState(false),
     [removing, setRemoving] = useState(false),
     [removeBusy, setRemoveBusy] = useState(false);
@@ -1029,8 +1028,7 @@ function ProjectView({
         {tabs
           .filter(
             ([id]) =>
-              project.deployment_type !== "static" ||
-              (id !== "images" && id !== "deployments"),
+              project.deployment_type !== "static" || id !== "deployments",
           )
           .map(([id, label]) => (
             <button
@@ -1038,7 +1036,10 @@ function ProjectView({
               role="tab"
               aria-selected={tab === id}
               onClick={() => {
-                if (id !== tab && canLeavePage()) setTab(id);
+                if (id !== tab && canLeavePage()) {
+                  setDeployVersion("");
+                  setTab(id);
+                }
               }}
             >
               {label}
@@ -1047,11 +1048,15 @@ function ProjectView({
       </div>
       <div key={slug + tab} role="tabpanel">
         {tab === "releases" ? (
-          <ReleasesView project={project} />
+          <ReleasesView
+            project={project}
+            deploy={(version) => {
+              setDeployVersion(version);
+              setTab("deployments");
+            }}
+          />
         ) : tab === "logs" ? (
           <ApplicationLogs project={project} Dialog={Modal} />
-        ) : tab === "images" ? (
-          <ImagesView project={project} Dialog={Modal} />
         ) : tab === "environments" ? (
           <EnvironmentsView project={project} />
         ) : tab === "deployments" ? (
@@ -1061,7 +1066,11 @@ function ProjectView({
               部署；远程节点目前支持 Docker 项目。
             </p>
           ) : (
-            <ProjectDeployments project={project} Dialog={Modal} />
+            <ProjectDeployments
+              project={project}
+              Dialog={Modal}
+              initialVersion={deployVersion}
+            />
           )
         ) : (
           <ReceiptsView slug={slug} />
@@ -1114,7 +1123,13 @@ function ProjectView({
     </>
   );
 }
-function ReleasesView({ project }: { project: Project }) {
+function ReleasesView({
+  project,
+  deploy,
+}: {
+  project: Project;
+  deploy: (version: string) => void;
+}) {
   const staticProject = project.deployment_type === "static";
   const { data, loading, error, reload } = useData<Release[]>(
       `/projects/${project.slug}/releases`,
@@ -1140,15 +1155,30 @@ function ReleasesView({ project }: { project: Project }) {
       setBusy(false);
     }
   };
+  if (!staticProject)
+    return (
+      <>
+        <ErrorMessage text={error} />
+        {loading ? (
+          <Loading />
+        ) : (
+          <VersionList
+            project={project}
+            releases={data}
+            Dialog={Modal}
+            reload={reload}
+            deploy={deploy}
+          />
+        )}
+      </>
+    );
   return (
     <>
       <div className="section-heading">
         <div>
           <h2>发布版本</h2>
           <p className="muted small">
-            {staticProject
-              ? "安装使用已验证的压缩包，完整替换项目专用目录。"
-              : "安装使用已验证的发布包和固定镜像。"}
+            安装使用已验证的压缩包，完整替换项目专用目录。
           </p>
         </div>
         <button onClick={() => setUpload(true)}>
@@ -1165,7 +1195,7 @@ function ReleasesView({ project }: { project: Project }) {
             <thead>
               <tr>
                 <th>版本</th>
-                <th>{staticProject ? "格式 / 压缩大小" : "镜像"}</th>
+                <th>格式 / 压缩大小</th>
                 <th>发布时间</th>
                 <th>状态</th>
                 <th />
@@ -1183,11 +1213,7 @@ function ReleasesView({ project }: { project: Project }) {
                     </button>
                   </td>
                   <td>
-                    {staticProject ? (
-                      <code className="truncate">{`${r.archive_format} / ${(r.size / 1024 / 1024).toFixed(2)} MiB`}</code>
-                    ) : (
-                      <ReleaseImages release={r} compact />
-                    )}
+                    <code className="truncate">{`${r.archive_format} / ${(r.size / 1024 / 1024).toFixed(2)} MiB`}</code>
                   </td>
                   <td className="muted">{date(r.created_at)}</td>
                   <td>
@@ -1216,28 +1242,16 @@ function ReleasesView({ project }: { project: Project }) {
       ) : (
         <Empty
           title="还没有发布版本"
-          detail={
-            staticProject
-              ? "让流水线打包构建产物并执行 ctl publish，或在此上传 ZIP / tar.gz。"
-              : "让项目流水线推送镜像并执行 ctl publish，或在此登记标准发布包。"
-          }
+          detail="让流水线打包构建产物并执行 ctl publish，或在此上传 ZIP / tar.gz。"
         />
       )}
       {selected && (
         <Modal title={selected.version} close={() => setSelected(null)}>
           <div className="detail-stack">
-            {staticProject ? (
-              <p>
-                格式：{selected.archive_format} · 压缩 {selected.size} 字节 ·
-                解压 {selected.expanded_size} 字节 · {selected.entry_count}{" "}
-                个条目
-              </p>
-            ) : (
-              <section aria-label="镜像">
-                <p>镜像</p>
-                <ReleaseImages release={selected} />
-              </section>
-            )}
+            <p>
+              格式：{selected.archive_format} · 压缩 {selected.size} 字节 ·
+              解压 {selected.expanded_size} 字节 · {selected.entry_count} 个条目
+            </p>
             <label>
               发布包 SHA256<code className="code-block">{selected.sha256}</code>
             </label>

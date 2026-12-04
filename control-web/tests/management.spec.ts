@@ -35,7 +35,7 @@ test("actual API project, secret, conflict, credential and logout", async ({
       await route.continue();
     }
   });
-  await page.getByRole("tab", { name: "镜像管理" }).click();
+  await page.getByRole("button", { name: "项目镜像仓库" }).click();
   await expect(page.getByTestId("image-count")).toHaveText("0");
   await expect(page.getByRole("alert")).toContainText("镜像管理权限读取失败");
   await page.getByRole("button", { name: "刷新", exact: true }).click();

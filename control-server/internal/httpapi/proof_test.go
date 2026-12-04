@@ -107,3 +107,41 @@ func TestInvalidImagePublicationDoesNotPersistPackage(t *testing.T) {
 		t.Fatal("failed verification persisted orphan package", files, err)
 	}
 }
+
+func TestPackagePreviewReadsActualArchiveWithoutRegistering(t *testing.T) {
+	db := testutil.Store(t)
+	ctx := context.Background()
+	owner, _ := auth.NewToken()
+	s := New(db, Options{OwnerHash: auth.HashToken(owner), Verifier: &proofVerifier{}, ArtifactsDir: t.TempDir()})
+	_, err := db.CreateProject(ctx, domain.Project{Slug: "lifelog", Name: "Lifelog", ImageRepository: "registry.example/lifelog", DefaultEnvironment: "prod"}, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../artifacts/testdata/multiservice/lifelog-v2.0.0.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/api/v1/projects/lifelog/package-preview", bytes.NewReader(raw))
+	req.Header.Set("Authorization", "Bearer "+owner)
+	res := httptest.NewRecorder()
+	s.ServeHTTP(res, req)
+	var result struct {
+		Version    string
+		Components map[string]any
+		Checks     map[string]bool
+		Endpoint   struct{ Name string }
+		Files      []string
+	}
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &result) != nil || result.Version != "v2.0.0" || len(result.Checks) != 2 || result.Endpoint.Name != "api.http" || len(result.Files) != 4 {
+		t.Fatal(res.Code, res.Body.String())
+	}
+	for _, ok := range result.Checks {
+		if ok {
+			t.Fatal("invalid registry result accepted")
+		}
+	}
+	releases, err := db.ListReleases(ctx, "lifelog")
+	if err != nil || len(releases) != 0 {
+		t.Fatal(releases, err)
+	}
+}

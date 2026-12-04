@@ -164,7 +164,7 @@ export function ImagesView({
     <section className="image-management">
       <div className="section-heading">
         <div>
-          <h2>镜像管理</h2>
+          <h2>项目镜像仓库</h2>
           <p className="muted small">{project.image_repository}</p>
         </div>
         <div className="image-actions">
