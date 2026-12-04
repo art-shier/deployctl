@@ -13,7 +13,9 @@ export function LandingPage({ login }: { login: () => void }) {
     <div className="landing">
       <header className="landing-header">
         <div className="brand">
-          <Terminal size={25} />
+          <span className="brand-mark">
+            <Terminal size={16} />
+          </span>
           <span>
             ctl<span className="brand-dot">.</span>
           </span>
@@ -21,13 +23,16 @@ export function LandingPage({ login }: { login: () => void }) {
         <span className="landing-header-label">部署管理平台</span>
         <button className="primary" onClick={login}>
           登录
-          <ArrowRight size={16} />
+          <ArrowRight size={15} />
         </button>
       </header>
       <main className="landing-main">
         <section className="landing-hero" aria-labelledby="landing-title">
           <div className="landing-intro">
-            <p className="landing-kicker">从发布到运行</p>
+            <p className="landing-kicker">
+              <span className="status-dot info" />
+              从发布到运行
+            </p>
             <h1 id="landing-title">
               让部署回归简单。
               <br />
@@ -39,17 +44,17 @@ export function LandingPage({ login }: { login: () => void }) {
             <div className="landing-hero-actions">
               <button className="primary" onClick={login}>
                 登录管理台
-                <ArrowRight size={18} />
+                <ArrowRight size={16} />
               </button>
               <p>
-                <ShieldCheck size={16} />
+                <ShieldCheck size={15} />
                 凭管理员凭据访问
               </p>
             </div>
           </div>
           <aside className="landing-flow" aria-label="部署流程说明">
             <div className="landing-flow-heading">
-              <Terminal size={19} />
+              <Terminal size={17} />
               <span>一条清晰的交付路径</span>
               <span className="landing-flow-label">工作流程</span>
             </div>
@@ -77,7 +82,8 @@ export function LandingPage({ login }: { login: () => void }) {
               </li>
             </ol>
             <div className="landing-flow-footer">
-              统一管理配置与发布，让日常运维更有条理。
+              <span>$ ctl deploy --env prod --version stable</span>
+              <span style={{ color: "var(--ok-dot)" }}>统一管理配置与发布</span>
             </div>
           </aside>
         </section>
@@ -91,21 +97,27 @@ export function LandingPage({ login }: { login: () => void }) {
           </div>
           <div className="landing-feature-grid">
             <article>
-              <FolderGit2 size={24} />
+              <div className="landing-cap-icon">
+                <FolderGit2 size={20} />
+              </div>
               <h3>项目与镜像管理</h3>
               <p>
                 按项目组组织服务，管理发布版本、镜像与环境配置，为不同项目分配访问权限。
               </p>
             </article>
             <article>
-              <Box size={24} />
+              <div className="landing-cap-icon">
+                <Box size={20} />
+              </div>
               <h3>远程节点部署</h3>
               <p>
                 节点主动连接中心。在管理台选择目标节点，执行安装、升级与回滚，查看任务进度。
               </p>
             </article>
             <article>
-              <RefreshCw size={24} />
+              <div className="landing-cap-icon">
+                <RefreshCw size={20} />
+              </div>
               <h3>中心与节点更新</h3>
               <p>
                 查询官方版本清单，按需同步新版本，分别管理中心服务与节点 Agent

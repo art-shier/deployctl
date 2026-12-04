@@ -326,34 +326,108 @@ export function NodeInstall({
         </p>
       )}
       {jobs.length > 0 && (
-        <details open={jobs.some((j) => j.status === "running")}>
-          <summary>最近安装记录（{jobs.length}）</summary>
-          <div className="form-stack">
-            {jobs.map((job) => (
-              <article key={job.id} className="notice">
-                <strong>
-                  {job.user}@{job.host}:{job.port}
-                </strong>
-                <span className="muted small">
-                  {" "}
-                  · {remoteDate(job.created_at)}
+        <details
+          className="data-panel"
+          open={jobs.some((j) => j.status === "running")}
+        >
+          <summary
+            className="data-panel-heading"
+            style={{ cursor: "pointer", listStyle: "none" }}
+          >
+            <span>
+              最近安装记录（{jobs.length}）
+              {jobs.some((j) => j.status === "running") && (
+                <span className="badge info" style={{ marginLeft: 8 }}>
+                  <span className="status-dot info" />
+                  正在安装
                 </span>
-                <p>
-                  {job.status === "failed"
-                    ? `安装未完成：${describe(job.error_code)}`
-                    : stages[job.stage] || "正在安装"}
-                </p>
-                {job.status === "running" && (
-                  <p className="muted small">
-                    任务将在 {remoteDate(job.expires_at)} 前结束。页面每 5
-                    秒刷新。
-                  </p>
-                )}
-                {job.node_id && (
-                  <p className="muted small">节点 ID：{job.node_id}</p>
-                )}
-              </article>
-            ))}
+              )}
+            </span>
+            <span className="xs muted">关闭对话框不中止后台安装 · 每 5 秒轮询</span>
+          </summary>
+          <div className="form-stack" style={{ padding: 16 }}>
+            {jobs.map((job) => {
+              const stepKeys = [
+                ["connecting", "1. 连接 SSH"],
+                ["checking", "2. 检查环境"],
+                ["python", "3. Python"],
+                ["docker", "4. Docker"],
+                ["agent", "5. 登记节点"],
+                ["heartbeat", "6. 等待心跳"],
+              ] as const;
+              const currentIdx = stepKeys.findIndex(([k]) => k === job.stage);
+              return (
+                <article key={job.id} className="install-job-card">
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div>
+                      <strong className="mono">
+                        {job.user}@{job.host}:{job.port}
+                      </strong>
+                      <span className="muted small tnum">
+                        {" "}
+                        · {remoteDate(job.created_at)}
+                      </span>
+                    </div>
+                    <span
+                      className={
+                        "badge " +
+                        (job.status === "failed"
+                          ? "danger"
+                          : job.status === "running"
+                            ? "info"
+                            : "ok")
+                      }
+                    >
+                      {job.status === "failed"
+                        ? "安装未完成"
+                        : stages[job.stage] || "正在安装"}
+                    </span>
+                  </div>
+                  {job.status === "failed" && (
+                    <p className="small" style={{ color: "var(--danger-text)" }}>
+                      安装未完成：{describe(job.error_code)}
+                    </p>
+                  )}
+                  {job.status === "running" && (
+                    <>
+                      <div className="stage-track" aria-hidden="true">
+                        {stepKeys.map(([key, label], idx) => (
+                          <div
+                            key={key}
+                            className={
+                              "stage-step " +
+                              (currentIdx > idx
+                                ? "done"
+                                : currentIdx === idx
+                                  ? "active"
+                                  : "")
+                            }
+                          >
+                            <div className="stage-bar" />
+                            {label}
+                          </div>
+                        ))}
+                      </div>
+                      <p className="muted small">
+                        任务将在 {remoteDate(job.expires_at)} 前结束。页面每 5
+                        秒刷新。
+                      </p>
+                    </>
+                  )}
+                  {job.node_id && (
+                    <p className="muted small">节点 ID：{job.node_id}</p>
+                  )}
+                </article>
+              );
+            })}
           </div>
         </details>
       )}

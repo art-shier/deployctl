@@ -732,3 +732,19 @@ test("unavailable session storage prevents an unpersisted update POST", async ({
   await expect(page.getByRole("alert")).toContainText("浏览器无法保存");
   expect(f.requests).toHaveLength(0);
 });
+
+test("fleet select all respects the current search", async ({ page }) => {
+  await fixture(page);
+  await page.route("**/api/v1/system-updates", (route) =>
+    route.fulfill({
+      json: { updaters: [updater("n1"), updater("n2")], jobs: [] },
+    }),
+  );
+  await page.goto("/#system-updates");
+  await page.getByLabel("目标版本", { exact: true }).selectOption("v1.16.0");
+  await page.getByLabel("搜索更新节点").fill("生产一号");
+  await page.getByRole("button", { name: /全选可更新/ }).click();
+  await page.getByRole("button", { name: "审阅节点更新" }).click();
+  await expect(page.getByRole("dialog")).toContainText("生产一号");
+  await expect(page.getByRole("dialog")).not.toContainText("未配置节点");
+});

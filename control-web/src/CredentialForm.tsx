@@ -43,7 +43,8 @@ export function CredentialForm({
     token ? token.environments.join(",") : "prod",
   );
   const [days, setDays] = useState(90),
-    [expiry, setExpiry] = useState(token ? localDate(token.expires_at) : "");
+    [expiry, setExpiry] = useState(token ? localDate(token.expires_at) : ""),
+    [projectQuery, setProjectQuery] = useState("");
   const [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const load = async () => {
@@ -199,7 +200,23 @@ export function CredentialForm({
             <p className="muted small">
               取消组内项目的勾选会明确排除该项目；单独授权的项目不受组变动影响。
             </p>
-            {options.projects.map((project) => {
+            {options.projects.length > 0 && (
+              <input
+                aria-label="搜索授权项目"
+                placeholder="搜索项目名称或标识…"
+                value={projectQuery}
+                onChange={(e) => setProjectQuery(e.target.value)}
+              />
+            )}
+            {options.projects
+              .filter(
+                (project) =>
+                  !projectQuery.trim() ||
+                  `${project.name} ${project.slug}`
+                    .toLowerCase()
+                    .includes(projectQuery.trim().toLowerCase()),
+              )
+              .map((project) => {
               const inherited = groups.includes(project.group || "default");
               const explicit = projects.includes(project.slug);
               const denied = excluded.includes(project.slug);

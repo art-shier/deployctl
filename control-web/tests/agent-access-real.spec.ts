@@ -48,6 +48,7 @@ test("real Agent access packages match checksums and page exposes no credential 
   await expect(prompt).toHaveValue(new RegExp(info.skill_sha256));
   expect(await prompt.inputValue()).not.toContain(owner);
   expect(await prompt.inputValue()).not.toContain("ctl()");
+  await page.getByRole("tab", { name: "Windows PowerShell" }).click();
   await expect(
     page.getByRole("textbox", {
       name: "Windows PowerShell CLI 命令",

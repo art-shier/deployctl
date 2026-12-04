@@ -224,6 +224,8 @@ export interface BatchResult {
   error?: string;
   uncertain: boolean;
 }
+export const MAX_DEPLOYMENT_NODES = 50;
+
 export class DeploymentBatch {
   private entries: {
     draft: DeploymentDraft;
@@ -246,7 +248,7 @@ export class DeploymentBatch {
     ) => Promise<DeploymentTask>,
   ) {
     if (this.inFlight) throw new Error("请求正在提交，请等待。");
-    if (!drafts.length || drafts.length > 50)
+    if (!drafts.length || drafts.length > MAX_DEPLOYMENT_NODES)
       throw new Error("请选择 1 到 50 个节点。");
     drafts.forEach(deploymentPayload);
     if (!this.entries.length)

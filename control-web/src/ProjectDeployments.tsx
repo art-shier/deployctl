@@ -1,3 +1,4 @@
+import { useDialogFocus } from "./useDialogFocus";
 import { LogViewer, type LogTarget } from "./LogViewer";
 import {
   useEffect,
@@ -7,10 +8,11 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, RefreshCw, X } from "lucide-react";
 import { api, send, type Project, type Release } from "./api";
 import {
   DeploymentBatch,
+  MAX_DEPLOYMENT_NODES,
   currentHealth,
   type BatchResult,
   activeTask,
@@ -63,6 +65,14 @@ export function ProjectDeployments({
     bind_address: "",
   });
   const [selectedNodes, setSelectedNodes] = useState<string[]>([]);
+  const [selectedInstances, setSelectedInstances] = useState<string[]>([]);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerNodeQuery, setDrawerNodeQuery] = useState("");
+  const [drawerOnlineOnly, setDrawerOnlineOnly] = useState(false);
+  const [taskFilter, setTaskFilter] = useState<
+    "all" | "active" | "done" | "failed"
+  >("all");
+  const [taskPage, setTaskPage] = useState(1);
   const [batchResults, setBatchResults] = useState<BatchResult[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -71,6 +81,7 @@ export function ProjectDeployments({
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [cancelError, setCancelError] = useState("");
   const [cancelling, setCancelling] = useState("");
   const [uncertain, setUncertain] = useState(false);
   const [revision, reload] = useState(0);
@@ -78,6 +89,7 @@ export function ProjectDeployments({
   const mounted = useRef(true);
   const locked = useRef(false);
   locked.current = busy || uncertain;
+
   useEffect(() => {
     mounted.current = true;
     const guard = (event: Event) => {
@@ -112,6 +124,11 @@ export function ProjectDeployments({
       document.removeEventListener("click", click, true);
     };
   }, []);
+
+  const drawerPanel = useDialogFocus(drawerOpen, () => {
+    if (!busy) setDrawerOpen(false);
+  });
+
   useEffect(() => {
     const controller = new AbortController();
     const get = <T,>(path: string) =>
@@ -136,6 +153,7 @@ export function ProjectDeployments({
       });
     return () => controller.abort();
   }, [base, revision]);
+
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -171,6 +189,13 @@ export function ProjectDeployments({
       clearTimeout(timer);
     };
   }, [base, draft.environment, revision]);
+
+  const envOptions = [
+    ...new Set([project.default_environment, ...environments]),
+  ].filter(Boolean);
+  const envInstances = instances.filter(
+    (instance) => instance.environment === draft.environment,
+  );
   const environmentTasks = tasks.filter(
     (task) => task.environment === draft.environment,
   );
@@ -192,6 +217,7 @@ export function ProjectDeployments({
       (id) =>
         findInstance(instances, id, draft.environment)?.pending_transaction,
     );
+
   const update = (changes: Partial<DeploymentDraft>) => {
     submission.current.reset();
     setBatchResults([]);
@@ -199,6 +225,26 @@ export function ProjectDeployments({
     setActionError("");
     setNotice("");
   };
+
+  const changeEnvironment = (environment: string) => {
+    update({ environment, node_id: "" });
+    setSelectedNodes([]);
+    setSelectedInstances([]);
+    setTaskPage(1);
+    setCancelError("");
+  };
+
+  const openDrawer = (
+    action?: DeploymentDraft["action"],
+    presetNodeIds?: string[],
+  ) => {
+    if (!locked.current) {
+      if (action) update({ action });
+      if (presetNodeIds) setSelectedNodes(presetNodeIds);
+    }
+    setDrawerOpen(true);
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
@@ -220,6 +266,7 @@ export function ProjectDeployments({
           setActionError(
             "部分任务创建结果尚未确认或创建失败。重试只提交未成功的节点，已创建任务不会重复提交。",
           );
+        setSelectedInstances([]);
         reload((value) => value + 1);
       }
     } catch (cause) {
@@ -236,113 +283,317 @@ export function ProjectDeployments({
       }
     }
   };
+
   const cancel = async (task: DeploymentTask) => {
     if (cancelling) return;
     setCancelling(task.id);
-    setActionError("");
+    setCancelError("");
     try {
       await api(`${base}/tasks/${task.id}/cancel`, send("POST", {}));
       if (mounted.current) reload((value) => value + 1);
     } catch (cause) {
-      if (mounted.current) setActionError(message(cause));
+      if (mounted.current) setCancelError(`取消任务 ${task.id} 失败：${message(cause)}`);
     } finally {
       if (mounted.current) setCancelling("");
     }
   };
+
   const nodeName = (id: string) =>
     nodes.find((node) => node.id === id)?.name || id;
+
+  // Overview stats
+  const states = envInstances.map((instance) =>
+    currentHealth(
+      instance,
+      !!nodes.find((node) => node.id === instance.node_id)?.online && !error,
+    ),
+  );
+  const healthyCount = states.filter((s) => s === "healthy").length;
+  const unhealthyCount = states.filter((s) => s === "unhealthy").length;
+  const stoppedCount = states.filter((s) => s === "stopped").length;
+  const notInstalledCount = states.filter((s) => s === "not_installed").length;
+  const unknownCount = states.filter(
+    (s) => !["healthy", "unhealthy", "stopped", "not_installed"].includes(s),
+  ).length;
+  const activeTaskCount = environmentTasks.filter((t) =>
+    activeTask(t.status),
+  ).length;
+
+  // Filtered & paginated tasks
+  const filteredTasks = environmentTasks.filter((task) => {
+    if (taskFilter === "active") return activeTask(task.status);
+    if (taskFilter === "done") return task.status === "succeeded";
+    if (taskFilter === "failed")
+      return task.status === "failed" || task.status === "cancelled";
+    return true;
+  });
+  const taskPageSize = 20;
+  const taskPages = Math.max(1, Math.ceil(filteredTasks.length / taskPageSize));
+  const currentTaskPage = Math.min(taskPage, taskPages);
+  const shownTasks = filteredTasks.slice(
+    (currentTaskPage - 1) * taskPageSize,
+    currentTaskPage * taskPageSize,
+  );
+
+  // Drawer node filtering
+  const drawerNodes = nodes.filter((node) => {
+    if (drawerOnlineOnly && !node.online) return false;
+    const q = drawerNodeQuery.trim().toLowerCase();
+    if (q && !`${node.name} ${node.id}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const selectAllAvailableDrawerNodes = () => {
+    update({});
+    const eligible = drawerNodes
+      .filter((node) => {
+        const running = tasks.some(
+          (task) =>
+            task.node_id === node.id &&
+            task.environment === draft.environment &&
+            activeTask(task.status),
+        );
+        return node.enabled && !running;
+      })
+      .slice(0, MAX_DEPLOYMENT_NODES)
+      .map((node) => node.id);
+    setSelectedNodes(eligible);
+  };
+
   return (
     <div className="remote-page">
-      <div className="section-heading">
+      <div className="section-heading" style={{ marginBottom: 0 }}>
         <div>
           <h2>远程部署</h2>
           <p className="muted small">
-            勾选一个或多个节点，一次提交相同部署参数，各节点独立执行并记录结果。
+            查看实例健康与部署任务；勾选实例或点击「发起部署」在右侧抽屉创建任务。
           </p>
         </div>
-        <button disabled={busy} onClick={() => reload((value) => value + 1)}>
-          <RefreshCw size={16} />
-          刷新部署
-        </button>
+        <div className="actions">
+          <div className="seg-pills" role="group" aria-label="切换部署环境">
+            {envOptions.map((environment) => (
+              <button
+                key={environment}
+                type="button"
+                disabled={busy || uncertain}
+                className={draft.environment === environment ? "active" : ""}
+                onClick={() => changeEnvironment(environment)}
+              >
+                {environment}
+              </button>
+            ))}
+          </div>
+          <button disabled={busy} onClick={() => reload((value) => value + 1)}>
+            <RefreshCw size={15} />
+            刷新部署
+          </button>
+          <button
+            className="primary"
+            onClick={() => openDrawer()}
+            aria-label="打开发起部署抽屉"
+          >
+            <Plus size={15} />
+            发起部署
+          </button>
+        </div>
       </div>
+
       {(error || optionsError) && (
         <div className="notice error" role="alert">
           {error || optionsError}
           <button onClick={() => reload((value) => value + 1)}>重试加载</button>
         </div>
       )}
-      <section className="remote-section">
-        <h3>服务运行概览</h3>
-        <div className="panel runtime-summary" role="status">
-          {(() => {
-            const list = instances.filter(
-              (instance) => instance.environment === draft.environment,
-            );
-            const states = list.map((instance) =>
-              currentHealth(
-                instance,
-                !!nodes.find((node) => node.id === instance.node_id)?.online &&
-                  !error,
-              ),
-            );
-            return `${list.length} 个实例：${states.filter((s) => s === "healthy").length} 个正常，${states.filter((s) => s === "unhealthy").length} 个异常，${states.filter((s) => s === "stopped").length} 个停止，${states.filter((s) => s === "not_installed").length} 个未安装，${states.filter((s) => !["healthy", "unhealthy", "stopped", "not_installed"].includes(s)).length} 个状态未知`;
-          })()}
-        </div>
-        <h3>已部署实例</h3>
-        <p className="muted small">
-          业务健康取自最后一次观测。离线期间显示历史状态。
+
+      {notice && !drawerOpen && (
+        <p className="notice success" role="status">
+          {notice}
         </p>
+      )}
+      {uncertain && !drawerOpen && (
+        <div className="notice warn" role="alert">
+          <span>
+            上次部署请求的结果尚未确认，可打开抽屉核对或直接重试原任务请求。
+          </span>
+          <div className="actions">
+            <button
+              className="sm"
+              onClick={() => setDrawerOpen(true)}
+            >
+              查看抽屉
+            </button>
+            <button
+              className="primary sm"
+              disabled={busy}
+              onClick={(e) => void submit(e as unknown as FormEvent)}
+            >
+              重试原任务请求
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 服务运行概览 KPI */}
+      <section className="remote-section">
+        <div className="kpi-grid cols-5" style={{ margin: 0 }}>
+          <div className="kpi-card">
+            <span>环境实例数</span>
+            <strong>{envInstances.length}</strong>
+            <small>{draft.environment} 环境</small>
+          </div>
+          <div className="kpi-card">
+            <span>运行正常</span>
+            <strong style={{ color: "var(--ok-text)" }}>{healthyCount}</strong>
+            <small>健康观测通过</small>
+          </div>
+          <div className="kpi-card">
+            <span>异常</span>
+            <strong
+              style={{
+                color: unhealthyCount ? "var(--danger-text)" : undefined,
+              }}
+            >
+              {unhealthyCount}
+            </strong>
+            <small>需关注或回滚</small>
+          </div>
+          <div className="kpi-card">
+            <span>停止 / 未知</span>
+            <strong>{stoppedCount + unknownCount}</strong>
+            <small>
+              {stoppedCount} 停止 · {unknownCount} 未知
+            </small>
+          </div>
+          <div className="kpi-card">
+            <span>活动部署任务</span>
+            <strong
+              style={{ color: activeTaskCount ? "var(--brand)" : undefined }}
+            >
+              {activeTaskCount}
+            </strong>
+            <small>排队或执行中</small>
+          </div>
+        </div>
+        <div className="panel runtime-summary" role="status">
+          {`${envInstances.length} 个实例：${healthyCount} 个正常，${unhealthyCount} 个异常，${stoppedCount} 个停止，${notInstalledCount} 个未安装，${unknownCount} 个状态未知`}
+        </div>
+      </section>
+
+      {/* 1. 已部署实例（支持多选批量操作 + 行内快捷操作） */}
+      <section className="data-panel">
+        <div className="data-panel-heading" style={{ flexWrap: "wrap" }}>
+          <div>
+            <h3>
+              已部署实例
+              <span className="count">{envInstances.length}</span>
+            </h3>
+            <p className="muted small" style={{ fontWeight: 400, marginTop: 2 }}>
+              业务健康取自最后一次观测。离线期间显示历史状态。
+            </p>
+          </div>
+          {selectedInstances.length > 0 && (
+            <div className="actions">
+              <span className="small muted tnum">
+                已选 {selectedInstances.length} 台
+                {selectedInstances.length === MAX_DEPLOYMENT_NODES && "（已达单批上限，请分批部署）"}
+              </span>
+              <button
+                className="primary sm"
+                onClick={() => openDrawer("upgrade", selectedInstances)}
+              >
+                批量升级
+              </button>
+              <button
+                className="sm"
+                onClick={() => openDrawer("rollback", selectedInstances)}
+              >
+                批量回滚
+              </button>
+              <button
+                className="text-button sm"
+                onClick={() => setSelectedInstances([])}
+              >
+                清空
+              </button>
+            </div>
+          )}
+        </div>
         {loading && (
           <p className="loading" role="status">
             正在刷新部署状态…
           </p>
         )}
-        {instances.filter(
-          (instance) => instance.environment === draft.environment,
-        ).length ? (
+        {envInstances.length ? (
           <div className="table-wrap">
             <table aria-label="已部署实例">
               <thead>
                 <tr>
+                  <th style={{ width: 40, textAlign: "center" }}>
+                    <input
+                      type="checkbox"
+                      aria-label="全选已部署实例"
+                      checked={
+                        envInstances.length > 0 &&
+                        (selectedInstances.length === MAX_DEPLOYMENT_NODES || envInstances.every((i) =>
+                          selectedInstances.includes(i.node_id),
+                        ))
+                      }
+                      onChange={(e) =>
+                        setSelectedInstances(
+                          e.target.checked
+                            ? envInstances.slice(0, MAX_DEPLOYMENT_NODES).map((i) => i.node_id)
+                            : [],
+                        )
+                      }
+                    />
+                  </th>
                   <th>节点 / 环境</th>
                   <th>实际版本</th>
                   <th>健康观测</th>
                   <th>绑定</th>
                   <th>事务</th>
-                  <th>日志</th>
+                  <th>操作</th>
                 </tr>
               </thead>
               <tbody>
-                {instances
-                  .filter(
-                    (instance) => instance.environment === draft.environment,
-                  )
-                  .map((instance) => (
-                    <tr key={instance.id}>
+                {envInstances.map((instance) => {
+                  const node = nodes.find((n) => n.id === instance.node_id);
+                  const checked = selectedInstances.includes(instance.node_id);
+                  return (
+                    <tr
+                      key={instance.id}
+                      className={checked ? "row-selected" : ""}
+                    >
+                      <td style={{ textAlign: "center" }}>
+                        <input
+                          type="checkbox"
+                          aria-label={`勾选实例 ${nodeName(instance.node_id)}`}
+                          disabled={!checked && selectedInstances.length >= MAX_DEPLOYMENT_NODES}
+                          checked={checked}
+                          onChange={(e) =>
+                            setSelectedInstances((ids) =>
+                              e.target.checked
+                                ? [...new Set([...ids, instance.node_id])]
+                                : ids.filter((id) => id !== instance.node_id),
+                            )
+                          }
+                        />
+                      </td>
                       <td>
-                        {nodeName(instance.node_id)}
+                        <strong>{nodeName(instance.node_id)}</strong>
                         <small className="block muted">
                           {instance.environment} ·{" "}
-                          {nodes.find((node) => node.id === instance.node_id)
-                            ? nodeLabel(
-                                nodes.find(
-                                  (node) => node.id === instance.node_id,
-                                )!,
-                              )
-                            : "节点不在当前可用范围"}
+                          {node ? nodeLabel(node) : "节点不在当前可用范围"}
                         </small>
                       </td>
                       <td>
-                        <code>{instance.actual_version || "未安装"}</code>
+                        <code className="code-chip">
+                          {instance.actual_version || "未安装"}
+                        </code>
                       </td>
                       <td>
-                        {healthLabel(
-                          instance,
-                          !error &&
-                            !!nodes.find((node) => node.id === instance.node_id)
-                              ?.online,
-                        )}
-                        <small className="block muted">
+                        {healthLabel(instance, !error && !!node?.online)}
+                        <small className="block muted tnum">
                           {remoteDate(instance.observed_at)}
                         </small>
                       </td>
@@ -354,315 +605,532 @@ export function ProjectDeployments({
                         </code>
                       </td>
                       <td>
-                        {instance.pending_transaction
-                          ? "待回滚恢复"
-                          : "无待处理事务"}
+                        {instance.pending_transaction ? (
+                          <span className="badge warn">待回滚恢复</span>
+                        ) : (
+                          <span className="muted small">无待处理事务</span>
+                        )}
                       </td>
                       <td>
-                        <button
-                          onClick={() =>
-                            setLogTarget({
-                              instance: instance.id,
-                              node: nodeName(instance.node_id),
-                              environment: instance.environment,
-                            })
-                          }
-                        >
-                          运行日志
-                        </button>
+                        <div className="actions" style={{ justifyContent: "flex-start" }}>
+                          {instance.pending_transaction ? (
+                            <button
+                              className="danger sm"
+                              onClick={() =>
+                                openDrawer("rollback", [instance.node_id])
+                              }
+                            >
+                              回滚恢复
+                            </button>
+                          ) : (
+                            <button
+                              className="sm"
+                              onClick={() =>
+                                openDrawer("upgrade", [instance.node_id])
+                              }
+                            >
+                              升级
+                            </button>
+                          )}
+                          <button
+                            className="sm"
+                            onClick={() =>
+                              setLogTarget({
+                                instance: instance.id,
+                                node: nodeName(instance.node_id),
+                                environment: instance.environment,
+                              })
+                            }
+                          >
+                            运行日志
+                          </button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
         ) : (
-          !loading && <p className="empty">此环境尚无部署实例。</p>
+          !loading && <p className="list-empty">此环境尚无部署实例。</p>
         )}
       </section>
-      <form className="panel form-stack" onSubmit={submit}>
-        <h3>创建部署任务</h3>
-        <fieldset disabled={busy || uncertain} className="remote-fields">
-          <div className="form-two">
-            <label>
-              部署环境
-              <select
-                value={draft.environment}
-                onChange={(event) => {
-                  update({ environment: event.target.value, node_id: "" });
-                  setSelectedNodes([]);
+
+      {/* 2. 部署任务历史（紧贴实例表，带状态筛选与分页） */}
+      <section className="data-panel">
+        <div className="data-panel-heading" style={{ flexWrap: "wrap" }}>
+          <div>
+            <h3>
+              部署任务
+              <span className="count">{environmentTasks.length}</span>
+            </h3>
+            <p className="muted small" style={{ fontWeight: 400, marginTop: 2 }}>
+              最近 200
+              条任务。排队与待开始任务可取消，执行中的任务由节点完成并上报。
+            </p>
+          </div>
+          <div className="seg-pills" role="group" aria-label="任务状态筛选">
+            {(
+              [
+                ["all", "全部"],
+                ["active", "进行中 / 排队"],
+                ["done", "成功"],
+                ["failed", "失败 / 取消"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={taskFilter === id ? "active" : ""}
+                onClick={() => {
+                  setTaskFilter(id);
+                  setTaskPage(1);
                 }}
               >
-                {[...new Set([project.default_environment, ...environments])]
-                  .filter(Boolean)
-                  .map((environment) => (
-                    <option key={environment} value={environment}>
-                      {environment}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          </div>
-          <fieldset className="scope-options">
-            <legend>目标节点（已选 {selectedNodes.length}，最多 50 个）</legend>
-            {nodes.map((node) => {
-              const running = tasks.some(
-                (task) =>
-                  task.node_id === node.id &&
-                  task.environment === draft.environment &&
-                  activeTask(task.status),
-              );
-              return (
-                <label key={node.id} className="scope-option">
-                  <input
-                    type="checkbox"
-                    aria-label={`目标节点 ${node.name}`}
-                    checked={selectedNodes.includes(node.id)}
-                    disabled={
-                      !selectedNodes.includes(node.id) &&
-                      (running || !node.enabled || selectedNodes.length >= 50)
-                    }
-                    onChange={(event) => {
-                      update({});
-                      setSelectedNodes((ids) =>
-                        event.target.checked
-                          ? [...ids, node.id]
-                          : ids.filter((id) => id !== node.id),
-                      );
-                    }}
-                  />
-                  <span>
-                    {node.name} · {nodeLabel(node)}
-                    {running ? " · 已有未完成任务" : ""}
-                  </span>
-                </label>
-              );
-            })}
-          </fieldset>
-          {!loading && !nodes.length && (
-            <p className="muted">
-              当前环境没有可用节点，请在部署节点中配置授权并启用节点。
-            </p>
-          )}
-          {selected.some((node) => !node.online) && (
-            <p className="notice">
-              所选节点中有节点失联，对应任务将排队等待连接。任务创建后 24
-              小时内可开始执行。
-            </p>
-          )}
-          <div className="form-two">
-            <label>
-              操作
-              <select
-                aria-label="操作"
-                value={draft.action}
-                onChange={(event) =>
-                  update({
-                    action: event.target.value as DeploymentDraft["action"],
-                  })
-                }
-              >
-                <option value="install">安装</option>
-                <option value="upgrade">升级</option>
-                <option value="rollback">回滚</option>
-              </select>
-            </label>
-            <label>
-              部署版本
-              <select
-                value={draft.version}
-                disabled={draft.action === "rollback"}
-                onChange={(event) => update({ version: event.target.value })}
-              >
-                <option value="">使用环境目标版本</option>
-                {releases
-                  .filter((release) => release.status === "published")
-                  .map((release) => (
-                    <option key={release.id} value={release.version}>
-                      {release.version}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          </div>
-          <div className="form-two">
-            <label>
-              主机端口
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                step={1}
-                disabled={draft.action === "rollback"}
-                value={draft.host_port}
-                onChange={(event) => update({ host_port: event.target.value })}
-                placeholder="使用环境默认端口"
-              />
-            </label>
-            <label>
-              绑定地址
-              <input
-                disabled={draft.action === "rollback"}
-                value={draft.bind_address}
-                onChange={(event) =>
-                  update({ bind_address: event.target.value })
-                }
-                placeholder="使用环境默认地址（默认 127.0.0.1）"
-              />
-            </label>
-          </div>
-        </fieldset>
-        <p className="muted small">
-          任务创建时冻结版本与配置。回滚使用节点本地受检缓存及原绑定设置。有未完成事务时请先回滚恢复。
-        </p>
-        <p className="muted small">
-          多节点流量需手动配置 Nginx、HAProxy
-          或云负载均衡。跨机访问须显式设置受防火墙保护的可达绑定地址，验证实例健康后再加入流量。
-        </p>
-        {needsRollback && (
-          <p className="notice">所选实例有未完成事务，请选择回滚恢复。</p>
-        )}
-        {active && !uncertain && (
-          <p className="notice">
-            所选节点的此环境已有未完成任务，请等待任务结束。
-          </p>
-        )}
-        {actionError && (
-          <p className="notice error" role="alert">
-            {actionError}
-          </p>
-        )}
-        {batchResults.length > 0 && (
-          <ul aria-label="批量提交结果">
-            {batchResults.map((result) => (
-              <li key={result.node_id}>
-                {nodeName(result.node_id)}：
-                {result.task
-                  ? `已创建 · ${result.task.id}`
-                  : result.uncertain
-                    ? "结果待确认，请重试原请求"
-                    : result.error}
-              </li>
+                {label}
+              </button>
             ))}
-          </ul>
-        )}
-        {notice && (
-          <p className="notice" role="status">
-            {notice}
-          </p>
-        )}
-        <div className="actions">
-          <button
-            className="primary"
-            disabled={
-              busy ||
-              (!uncertain &&
-                (loading ||
-                  optionsLoading ||
-                  !!error ||
-                  !!optionsError ||
-                  !selectedNodes.length ||
-                  remainingNodes.some(
-                    (id) =>
-                      !nodes.some((node) => node.id === id && node.enabled),
-                  ) ||
-                  active ||
-                  !!needsRollback ||
-                  (batchResults.length > 0 &&
-                    batchResults.every((result) => result.task))))
-            }
-          >
-            {busy
-              ? "正在提交…"
-              : uncertain
-                ? "重试原任务请求"
-                : batchResults.some((result) => result.error)
-                  ? "重试失败节点"
-                  : "创建部署任务"}
-          </button>
+          </div>
         </div>
-      </form>
-      <section className="remote-section">
-        <h3>部署任务</h3>
-        <p className="muted small">
-          最近 200
-          条任务。排队与待开始任务可取消，执行中的任务由节点完成并上报。
-        </p>
-        {environmentTasks.length ? (
-          <div className="table-wrap">
-            <table aria-label="部署任务">
-              <thead>
-                <tr>
-                  <th>节点 / 环境</th>
-                  <th>操作 / 版本</th>
-                  <th>状态 / 阶段</th>
-                  <th>结果</th>
-                  <th>更新时间</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {environmentTasks.map((task) => (
-                  <tr key={task.id}>
-                    <td>
-                      {nodeName(task.node_id)}
-                      <small className="block muted">{task.environment}</small>
-                      <code className="block muted">{task.id}</code>
-                    </td>
-                    <td>
-                      {actionNames[task.action] || task.action}
-                      <small className="block">{task.version || "—"}</small>
-                    </td>
-                    <td>
-                      <span className="badge">
-                        {taskLabel(
-                          task.status,
-                          nodes.find((node) => node.id === task.node_id)
-                            ?.online,
-                        )}
-                      </span>
-                      <small className="block muted">
-                        {stageLabel(task.stage)}
-                      </small>
-                    </td>
-                    <td>
-                      {task.result?.code
-                        ? taskLabel(task.result.code, true)
-                        : "—"}
-                    </td>
-                    <td>{remoteDate(task.updated_at)}</td>
-                    <td>
-                      <button
-                        onClick={() =>
-                          setLogTarget({
-                            instance: task.instance_id,
-                            node: nodeName(task.node_id),
-                            environment: task.environment,
-                            task: task.id,
+        {cancelError && <p className="notice error" role="alert">{cancelError}</p>}
+        {shownTasks.length ? (
+          <>
+            <div className="table-wrap">
+              <table aria-label="部署任务">
+                <thead>
+                  <tr>
+                    <th>节点 / 环境</th>
+                    <th>操作 / 版本</th>
+                    <th>状态 / 阶段</th>
+                    <th>结果</th>
+                    <th>更新时间</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shownTasks.map((task) => {
+                    const nodeOnline = nodes.find(
+                      (node) => node.id === task.node_id,
+                    )?.online;
+                    const badgeTone =
+                      task.status === "succeeded"
+                        ? "ok"
+                        : task.status === "failed"
+                          ? "danger"
+                          : activeTask(task.status)
+                            ? "info"
+                            : "";
+                    return (
+                      <tr key={task.id}>
+                        <td>
+                          <strong>{nodeName(task.node_id)}</strong>
+                          <small className="block muted">
+                            {task.environment}
+                          </small>
+                          <code className="block muted">{task.id}</code>
+                        </td>
+                        <td>
+                          {actionNames[task.action] || task.action}
+                          <small className="block mono">
+                            {task.version || "—"}
+                          </small>
+                        </td>
+                        <td>
+                          <span className={`badge ${badgeTone}`}>
+                            {taskLabel(task.status, nodeOnline)}
+                          </span>
+                          <small className="block muted">
+                            {stageLabel(task.stage)}
+                          </small>
+                        </td>
+                        <td>
+                          {task.result?.code
+                            ? taskLabel(task.result.code, true)
+                            : "—"}
+                        </td>
+                        <td className="tnum">{remoteDate(task.updated_at)}</td>
+                        <td>
+                          <div
+                            className="actions"
+                            style={{ justifyContent: "flex-start" }}
+                          >
+                            <button
+                              className="sm"
+                              onClick={() =>
+                                setLogTarget({
+                                  instance: task.instance_id,
+                                  node: nodeName(task.node_id),
+                                  environment: task.environment,
+                                  task: task.id,
+                                })
+                              }
+                            >
+                              部署日志
+                            </button>
+                            {cancellableTask(task.status) && (
+                              <button
+                                className="danger sm"
+                                disabled={!!cancelling}
+                                aria-label={`取消任务 ${task.id}`}
+                                onClick={() => void cancel(task)}
+                              >
+                                {cancelling === task.id
+                                  ? "正在取消…"
+                                  : "取消任务"}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {taskPages > 1 && (
+              <div className="table-footer">
+                <span className="small muted tnum">
+                  第 {currentTaskPage} / {taskPages} 页 · 匹配{" "}
+                  {filteredTasks.length} 条
+                </span>
+                <div className="actions">
+                  <button
+                    className="sm"
+                    disabled={currentTaskPage <= 1}
+                    onClick={() => setTaskPage(currentTaskPage - 1)}
+                  >
+                    <ChevronLeft size={14} />
+                    上一页
+                  </button>
+                  <button
+                    className="sm"
+                    disabled={currentTaskPage >= taskPages}
+                    onClick={() => setTaskPage(currentTaskPage + 1)}
+                  >
+                    下一页
+                    <ChevronRight size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          !loading && <p className="list-empty">暂无符合条件的部署任务。</p>
+        )}
+      </section>
+
+      {/* 右侧滑出部署抽屉 */}
+      {drawerOpen && (
+        <div
+          className="drawer-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !busy) setDrawerOpen(false);
+          }}
+        >
+          <aside
+            ref={drawerPanel}
+            tabIndex={-1}
+            className="drawer-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label="创建部署任务"
+          >
+            <div className="drawer-head">
+              <div>
+                <h3>创建部署任务 · {project.slug}</h3>
+                <p className="xs muted" style={{ marginTop: 2 }}>
+                  任务创建时冻结版本与配置，各节点独立执行并上报。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="关闭"
+                disabled={busy}
+                onClick={() => setDrawerOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form
+              onSubmit={submit}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                flex: 1,
+                minHeight: 0,
+              }}
+            >
+              <div className="drawer-body">
+                <fieldset
+                  disabled={busy || uncertain}
+                  className="remote-fields"
+                >
+                  <div className="form-two">
+                    <label>
+                      部署环境
+                      <select
+                        value={draft.environment}
+                        onChange={(event) => changeEnvironment(event.target.value)}
+                      >
+                        {envOptions.map((environment) => (
+                          <option key={environment} value={environment}>
+                            {environment}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      操作
+                      <select
+                        aria-label="操作"
+                        value={draft.action}
+                        onChange={(event) =>
+                          update({
+                            action: event.target
+                              .value as DeploymentDraft["action"],
                           })
                         }
                       >
-                        部署日志
+                        <option value="install">安装</option>
+                        <option value="upgrade">升级</option>
+                        <option value="rollback">回滚</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <fieldset className="scope-options">
+                    <legend>
+                      目标节点（已选 {selectedNodes.length}，最多 50 个）
+                    </legend>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <input
+                        aria-label="搜索目标节点"
+                        placeholder="搜索节点名…"
+                        value={drawerNodeQuery}
+                        onChange={(e) => setDrawerNodeQuery(e.target.value)}
+                        style={{ flex: 1, minWidth: 140 }}
+                      />
+                      <label className="checkbox small">
+                        <input
+                          type="checkbox"
+                          checked={drawerOnlineOnly}
+                          onChange={(e) =>
+                            setDrawerOnlineOnly(e.target.checked)
+                          }
+                        />
+                        仅看在线
+                      </label>
+                      <button
+                        type="button"
+                        className="sm"
+                        onClick={selectAllAvailableDrawerNodes}
+                      >
+                        全选可用
                       </button>
-                      {cancellableTask(task.status) && (
-                        <button
-                          disabled={!!cancelling}
-                          aria-label={`取消任务 ${task.id}`}
-                          onClick={() => void cancel(task)}
-                        >
-                          {cancelling === task.id ? "正在取消…" : "取消任务"}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          !loading && <p className="empty">暂无部署任务。</p>
-        )}
-      </section>
+                    </div>
+                    {drawerNodes.map((node) => {
+                      const running = tasks.some(
+                        (task) =>
+                          task.node_id === node.id &&
+                          task.environment === draft.environment &&
+                          activeTask(task.status),
+                      );
+                      return (
+                        <label key={node.id} className="scope-option">
+                          <input
+                            type="checkbox"
+                            aria-label={`目标节点 ${node.name}`}
+                            checked={selectedNodes.includes(node.id)}
+                            disabled={
+                              !selectedNodes.includes(node.id) &&
+                              (running ||
+                                !node.enabled ||
+                                selectedNodes.length >= MAX_DEPLOYMENT_NODES)
+                            }
+                            onChange={(event) => {
+                              update({});
+                              setSelectedNodes((ids) =>
+                                event.target.checked
+                                  ? [...ids, node.id]
+                                  : ids.filter((id) => id !== node.id),
+                              );
+                            }}
+                          />
+                          <span>
+                            <strong>{node.name}</strong> · {nodeLabel(node)}
+                            {running ? " · 已有未完成任务" : ""}
+                          </span>
+                        </label>
+                      );
+                    })}
+                    {!loading && !drawerNodes.length && (
+                      <p className="muted small">
+                        {nodes.length
+                          ? "没有匹配的节点。"
+                          : "当前环境没有可用节点，请在部署节点中配置授权并启用节点。"}
+                      </p>
+                    )}
+                  </fieldset>
+
+                  {selected.some((node) => !node.online) && (
+                    <p className="notice warn" style={{ marginBottom: 0 }}>
+                      所选节点中有节点失联，对应任务将排队等待连接。任务创建后
+                      24 小时内可开始执行。
+                    </p>
+                  )}
+
+                  <label>
+                    部署版本
+                    <select
+                      value={draft.version}
+                      disabled={draft.action === "rollback"}
+                      onChange={(event) =>
+                        update({ version: event.target.value })
+                      }
+                    >
+                      <option value="">使用环境目标版本</option>
+                      {releases
+                        .filter((release) => release.status === "published")
+                        .map((release) => (
+                          <option key={release.id} value={release.version}>
+                            {release.version}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+
+                  <div className="form-two">
+                    <label>
+                      主机端口
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        step={1}
+                        disabled={draft.action === "rollback"}
+                        value={draft.host_port}
+                        onChange={(event) =>
+                          update({ host_port: event.target.value })
+                        }
+                        placeholder="使用环境默认端口"
+                      />
+                    </label>
+                    <label>
+                      绑定地址
+                      <input
+                        disabled={draft.action === "rollback"}
+                        value={draft.bind_address}
+                        onChange={(event) =>
+                          update({ bind_address: event.target.value })
+                        }
+                        placeholder="使用环境默认地址（默认 127.0.0.1）"
+                      />
+                    </label>
+                  </div>
+                </fieldset>
+
+                <p className="muted small">
+                  任务创建时冻结版本与配置。回滚使用节点本地受检缓存及原绑定设置。多节点流量需手动配置
+                  Nginx、HAProxy 或云负载均衡。
+                </p>
+
+                {needsRollback && (
+                  <p className="notice warn" style={{ marginBottom: 0 }}>
+                    所选实例有未完成事务，请选择回滚恢复。
+                  </p>
+                )}
+                {active && !uncertain && (
+                  <p className="notice warn" style={{ marginBottom: 0 }}>
+                    所选节点的此环境已有未完成任务，请等待任务结束。
+                  </p>
+                )}
+                {actionError && (
+                  <p
+                    className="notice error"
+                    role="alert"
+                    style={{ marginBottom: 0 }}
+                  >
+                    {actionError}
+                  </p>
+                )}
+                {batchResults.length > 0 && (
+                  <ul aria-label="批量提交结果" style={{ margin: 0, paddingLeft: 18 }}>
+                    {batchResults.map((result) => (
+                      <li key={result.node_id} className="small">
+                        {nodeName(result.node_id)}：
+                        {result.task
+                          ? `已创建 · ${result.task.id}`
+                          : result.uncertain
+                            ? "结果待确认，请重试原请求"
+                            : result.error}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {notice && (
+                  <p
+                    className="notice success"
+                    role="status"
+                    style={{ marginBottom: 0 }}
+                  >
+                    {notice}
+                  </p>
+                )}
+              </div>
+
+              <div className="drawer-foot">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setDrawerOpen(false)}
+                >
+                  关闭
+                </button>
+                <button
+                  className="primary"
+                  disabled={
+                    busy ||
+                    (!uncertain &&
+                      (loading ||
+                        optionsLoading ||
+                        !!error ||
+                        !!optionsError ||
+                        !selectedNodes.length ||
+                        remainingNodes.some(
+                          (id) =>
+                            !nodes.some(
+                              (node) => node.id === id && node.enabled,
+                            ),
+                        ) ||
+                        active ||
+                        !!needsRollback ||
+                        (batchResults.length > 0 &&
+                          batchResults.every((result) => result.task))))
+                  }
+                >
+                  {busy
+                    ? "正在提交…"
+                    : uncertain
+                      ? "重试原任务请求"
+                      : batchResults.some((result) => result.error)
+                        ? "重试失败节点"
+                        : "创建部署任务"}
+                </button>
+              </div>
+            </form>
+          </aside>
+        </div>
+      )}
+
       {logTarget && (
         <LogViewer
           key={project.slug + logTarget.instance + (logTarget.task || "")}
