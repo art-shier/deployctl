@@ -804,3 +804,55 @@
     flex-wrap: wrap;
   }
 }
+
+.stack-details {
+  max-width: 26rem;
+  margin-top: 0.5rem;
+  white-space: normal;
+}
+.stack-details summary {
+  cursor: pointer;
+}
+.stack-details summary:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+.stack-service {
+  padding-block: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}
+.stack-image {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.release-images {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.5rem 0.75rem;
+  margin: 0;
+}
+.release-images dt {
+  font-weight: 600;
+}
+.release-images dd {
+  margin: 0;
+  min-width: 0;
+}
+.release-images-compact {
+  gap: 0.25rem 0.75rem;
+}
+.release-images-compact code {
+  white-space: nowrap;
+}
+
+/* Node entry actions share the page toolbar. */
+.nodes-heading { align-items: center; flex-wrap: wrap; }
+.nodes-heading-actions { flex-wrap: wrap; gap: 8px; }
+.nodes-heading-actions button { white-space: nowrap; }
+.node-install-status:empty { display: none; }
+.node-install-status:not(:empty) { margin-bottom: 16px; }
+@media (max-width: 640px) {
+  .nodes-heading-actions { width: 100%; justify-content: flex-start; }
+}

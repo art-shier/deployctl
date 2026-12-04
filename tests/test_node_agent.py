@@ -68,6 +68,12 @@ class AgentTests(unittest.TestCase):
         self.executor.observe.return_value = self.executor.execute.return_value
         self.worker = agent.Agent(self.home, NODE, self.client, self.executor)
 
+    def test_heartbeat_advertises_verified_multiservice_runtime(self):
+        with patch.object(self.client,'json',wraps=self.client.json) as call:
+            self.worker.heartbeat(sample=False)
+        body=next(args.args[2] for args in call.call_args_list if args.args[1].endswith('/heartbeat'))
+        self.assertIn('multi_service_v1',body['capabilities'])
+
     def test_rejects_foreign_task_and_package_path_before_any_execution(self):
         for key, value in [('node_id', '9' * 32), ('id', '../bad'), ('action', 'shell')]:
             candidate = task()
@@ -141,6 +147,42 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.worker.execute_task(altered)
         self.assertEqual(self.executor.execute.call_count, 1)
+
+    def test_shutdown_waits_for_active_worker_and_flushes_result(self):
+        entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
+        stop = threading.Event()
+        original_json = self.client.json
+        offered = False
+        def json_request(method, path, body=None):
+            nonlocal offered
+            if path.endswith('/poll') and not offered:
+                offered = True
+                return {'task': task()}
+            return original_json(method, path, body)
+        self.client.json = json_request
+        def execute(candidate, stage):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError('deployment was not released')
+            return {'actual_version': 'v1.0.0', 'health': 'healthy', 'pending_transaction': False}
+        self.executor.execute.side_effect = execute
+        def run():
+            try:
+                self.worker.run(stop)
+            finally:
+                stopped.set()
+        supervisor = threading.Thread(target=run)
+        supervisor.start()
+        try:
+            self.assertTrue(entered.wait(3))
+            stop.set()
+            self.assertFalse(stopped.wait(.2), 'shutdown abandoned an active deployment')
+            release.set()
+            supervisor.join(5)
+            self.assertFalse(supervisor.is_alive())
+            self.assertTrue(any(r.get('status') == 'succeeded' for r in self.client.reports))
+        finally:
+            stop.set(); release.set(); supervisor.join(5)
 
     def test_runtime_uses_frozen_resolution_without_resolve(self):
         manager = Mock()
@@ -338,3 +380,17 @@ class AgentTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def test_job_inputs_are_part_of_frozen_task_identity():
+    original = task()
+    changed = copy.deepcopy(original)
+    changed = copy.deepcopy(original); changed['requested_jobs'] = ['restore']
+    assert agent.fingerprint(original) != agent.fingerprint(changed)
+
+
+def test_legacy_task_cannot_accept_job_inputs():
+    import pytest
+    original = task(); original['requested_jobs'] = ['restore']
+    with pytest.raises(ValueError, match='multi-service'):
+        agent.validate_task(original, NODE)

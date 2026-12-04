@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import signal
 import stat
 import sys
@@ -18,7 +19,7 @@ from . import __version__
 from .host_metrics import HostMetrics
 from .node_logs import NodeLogs
 from .contract import validate_name
-from .platform_client import PlatformClient, PlatformError, validate_defaults, validate_origin, validate_resolution, validate_token
+from .platform_client import PlatformClient, PlatformError, validate_defaults, validate_origin, validate_resolution, validate_token, release_images
 from .platform_credentials import Credentials
 from .progress import Progress
 from .runtime import DockerDriver, Manager, http_ready, project_name, service_lock
@@ -108,6 +109,13 @@ def validate_task(value, node_id):
     validate_name(value.get('environment'), 'environment', 32)
     overrides = {k: value[k] for k in ('host_port', 'bind_address') if value.get(k) is not None}
     validate_defaults(overrides)
+    if 'job_sources' in value: raise ValueError('backup inputs belong in project configuration')
+    requested = value.get('requested_jobs', [])
+    if not isinstance(requested,list) or len(requested)>128: raise ValueError('invalid job selection')
+    for name in requested: validate_name(name)
+    if len(set(requested)) != len(requested): raise ValueError('duplicate selected job')
+    if requested and (value['action'] == 'rollback' or (value.get('resolution') or {}).get('schema_version') != 3):
+        raise ValueError('job inputs require a multi-service deployment')
     if value['action'] == 'rollback':
         if value.get('resolution') or overrides:
             raise ValueError('rollback must use local verified snapshot')
@@ -127,7 +135,11 @@ def validate_task(value, node_id):
 def fingerprint(task):
     fields = ('id', 'node_id', 'instance_id', 'project', 'environment', 'action',
               'resolution', 'host_port', 'bind_address', 'version')
-    return hashlib.sha256(json.dumps({k: task.get(k) for k in fields}, sort_keys=True).encode()).hexdigest()
+    frozen = {k: task.get(k) for k in fields}
+    # Keep old pending-task fingerprints stable when there are no job inputs.
+    for key in ('requested_jobs',):
+        if task.get(key): frozen[key] = task[key]
+    return hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()
 
 
 def task_instance(task):
@@ -187,6 +199,11 @@ class ObservationDockerDriver(DockerDriver):
 class RuntimeExecutor:
     def __init__(self, manager, client):
         self.manager, self.client = manager, client
+        from .hooks import HookRunner
+        if isinstance(manager.hook_runner, HookRunner):
+            # Agent.run keeps the process alive until its deployment worker exits;
+            # only its main thread may handle process-wide shutdown signals.
+            manager.hook_runner.handle_signals = False
         self.runtime_lock = threading.RLock()
         self.observer = ObservationDockerDriver() if isinstance(manager.driver, DockerDriver) else manager.driver
 
@@ -199,7 +216,10 @@ class RuntimeExecutor:
         if not token:
             yield None
             return
-        image_host = task['resolution']['release']['image'].split('/')[0]
+        hosts = {image.split('/')[0] for image in release_images(task['resolution']['release']).values()}
+        if len(hosts) != 1:
+            raise ValueError('task registry inventory spans multiple hosts')
+        image_host = next(iter(hosts))
         if credentials.get('registry_host') != image_host or not isinstance(token, str) or len(token) > 16384:
             raise ValueError('task registry identity mismatch')
         with tempfile.TemporaryDirectory(prefix='ctl-node-registry-') as folder:
@@ -230,9 +250,13 @@ class RuntimeExecutor:
                     with self.registry_config(task) as docker_config:
                         manager.driver.docker_config = docker_config
                         try:
+                            configuration = ({'managed_configuration': {'config': cfg['config'], 'secrets': cfg['secrets']}}
+                                             if resolution['schema_version'] == 3 else {'managed_runtime': cfg['runtime_env']})
+                            if task.get('requested_jobs'):
+                                configuration.update(requested_jobs=task.get('requested_jobs', []))
                             manager.deploy(task['project'], task['environment'], package,
                                 upgrade=task['action'] == 'upgrade', port=task.get('host_port'),
-                                bind=task.get('bind_address'), managed_runtime=cfg['runtime_env'],
+                                bind=task.get('bind_address'), **configuration,
                                 managed_params=cfg['install_params'], deployment_defaults=cfg['deployment_defaults'],
                                 management_source={'origin': self.client.server, 'project': task['project'],
                                     'environment': task['environment'], 'release_id': resolution['release']['id'],
@@ -260,10 +284,22 @@ class RuntimeExecutor:
                 state = self.manager.state(home, instance['project'], instance['environment'])
                 result['pending_transaction'] = bool(state['transaction'])
                 current = state['current']
+                if current: result['actual_version'] = current['version']
+                if state['schema_version'] == 3:
+                    from .stack_manager import StackManager
+                    binding = state['binding']
+                    result['binding'] = {'host_port': binding['port'], 'bind_address': binding['address']} if binding else None
+                    from .stack_observation import observe_stack
+                    detail = observe_stack(StackManager(self.manager, home, folder, instance['project'], instance['environment']), state)
+                    result['stack'] = detail
+                    health = [item['health'] for item in detail['services'].values()]
+                    result['health'] = ('unknown' if detail['recovery_required'] or not health else
+                                        'healthy' if all(value == 'healthy' for value in health) else
+                                        'stopped' if 'stopped' in health else 'unhealthy')
+                    return result
                 if not current:
                     result['health'] = 'unknown' if state['transaction'] else 'not_installed'
                     return result
-                result['actual_version'] = current['version']
                 binding = current['binding']
                 result['binding'] = {'host_port': binding['port'], 'bind_address': binding['address']}
                 if state['transaction']:
@@ -313,7 +349,7 @@ class Agent:
         self.sample_epochs = {}
         self.metrics_supported = False
         self.logs_supported = False
-        self.logs = NodeLogs(executor.manager.root if isinstance(executor, RuntimeExecutor) else self.home / 'log-data')
+        self.logs = NodeLogs(executor.manager.root, executor.manager.config_root) if isinstance(executor, RuntimeExecutor) else NodeLogs(self.home / 'log-data')
         self.log_task = None
         self.host_metrics = HostMetrics(executor.manager.root if isinstance(executor, RuntimeExecutor) else self.home)
         self.docker_ok = False
@@ -482,7 +518,7 @@ class Agent:
         busy = self.worker is not None and self.worker.is_alive()
         observations = [v for k, v in samples.items() if not (busy and k == self.active_instance)]
         body = {'agent_version': __version__, 'platform': platform.system().lower() + '/' + platform.machine(),
-                'docker_available': self.docker_ok, 'instances': observations}
+                'docker_available': self.docker_ok, 'instances': observations, 'capabilities':['multi_service_v1']}
         if self.metrics_supported:
             body['metrics'] = self.host_metrics.sample()
         response = self.client.json('POST', '/api/v1/node/heartbeat', body)
@@ -745,4 +781,5 @@ def dispatch(args):
             stop.set()
         signal.signal(signal.SIGTERM, stopping)
         signal.signal(signal.SIGINT, stopping)
+        signal.signal(signal.SIGHUP, stopping)
         worker.run(stop)

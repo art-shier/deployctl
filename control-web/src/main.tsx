@@ -47,6 +47,7 @@ import {
   overrideVariable,
   type DraftRow,
 } from "./environmentForm";
+import { ReleaseImages } from "./ReleaseImages";
 import { LandingPage } from "./LandingPage";
 import { CredentialForm } from "./CredentialForm";
 import { RemoveResource } from "./RemoveResource";
@@ -55,6 +56,7 @@ import { GroupsView } from "./ProjectGroups";
 import { AgentAccess } from "./AgentAccessPage";
 import { NodesPage } from "./NodesPage";
 import { SystemUpdatesPage } from "./SystemUpdatesPage";
+import { ApplicationLogs } from "./ApplicationLogs";
 import { ProjectDeployments } from "./ProjectDeployments";
 import { tokenScopeLabel } from "./tokenScope";
 import { projectFormPayload } from "./projectForm";
@@ -957,6 +959,7 @@ function Projects({
 const tabs = [
   ["releases", "版本"],
   ["deployments", "部署"],
+  ["logs", "日志"],
   ["images", "镜像管理"],
   ["environments", "环境配置"],
   ["receipts", "安装记录"],
@@ -1045,6 +1048,8 @@ function ProjectView({
       <div key={slug + tab} role="tabpanel">
         {tab === "releases" ? (
           <ReleasesView project={project} />
+        ) : tab === "logs" ? (
+          <ApplicationLogs project={project} Dialog={Modal} />
         ) : tab === "images" ? (
           <ImagesView project={project} Dialog={Modal} />
         ) : tab === "environments" ? (
@@ -1178,11 +1183,11 @@ function ReleasesView({ project }: { project: Project }) {
                     </button>
                   </td>
                   <td>
-                    <code className="truncate" title={r.image}>
-                      {staticProject
-                        ? `${r.archive_format} / ${(r.size / 1024 / 1024).toFixed(2)} MiB`
-                        : r.image}
-                    </code>
+                    {staticProject ? (
+                      <code className="truncate">{`${r.archive_format} / ${(r.size / 1024 / 1024).toFixed(2)} MiB`}</code>
+                    ) : (
+                      <ReleaseImages release={r} compact />
+                    )}
                   </td>
                   <td className="muted">{date(r.created_at)}</td>
                   <td>
@@ -1228,9 +1233,10 @@ function ReleasesView({ project }: { project: Project }) {
                 个条目
               </p>
             ) : (
-              <label>
-                镜像<code className="code-block">{selected.image}</code>
-              </label>
+              <section aria-label="镜像">
+                <p>镜像</p>
+                <ReleaseImages release={selected} />
+              </section>
             )}
             <label>
               发布包 SHA256<code className="code-block">{selected.sha256}</code>

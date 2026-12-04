@@ -1,3 +1,4 @@
+import { StackDetails } from "./StackDetails";
 import { useDialogFocus } from "./useDialogFocus";
 import { LogViewer, type LogTarget } from "./LogViewer";
 import {
@@ -196,6 +197,9 @@ export function ProjectDeployments({
   const envInstances = instances.filter(
     (instance) => instance.environment === draft.environment,
   );
+  const selectedRelease = releases.find(
+    (release) => release.version === draft.version,
+  );
   const environmentTasks = tasks.filter(
     (task) => task.environment === draft.environment,
   );
@@ -292,7 +296,8 @@ export function ProjectDeployments({
       await api(`${base}/tasks/${task.id}/cancel`, send("POST", {}));
       if (mounted.current) reload((value) => value + 1);
     } catch (cause) {
-      if (mounted.current) setCancelError(`取消任务 ${task.id} 失败：${message(cause)}`);
+      if (mounted.current)
+        setCancelError(`取消任务 ${task.id} 失败：${message(cause)}`);
     } finally {
       if (mounted.current) setCancelling("");
     }
@@ -416,10 +421,7 @@ export function ProjectDeployments({
             上次部署请求的结果尚未确认，可打开抽屉核对或直接重试原任务请求。
           </span>
           <div className="actions">
-            <button
-              className="sm"
-              onClick={() => setDrawerOpen(true)}
-            >
+            <button className="sm" onClick={() => setDrawerOpen(true)}>
               查看抽屉
             </button>
             <button
@@ -487,7 +489,10 @@ export function ProjectDeployments({
               已部署实例
               <span className="count">{envInstances.length}</span>
             </h3>
-            <p className="muted small" style={{ fontWeight: 400, marginTop: 2 }}>
+            <p
+              className="muted small"
+              style={{ fontWeight: 400, marginTop: 2 }}
+            >
               业务健康取自最后一次观测。离线期间显示历史状态。
             </p>
           </div>
@@ -495,7 +500,8 @@ export function ProjectDeployments({
             <div className="actions">
               <span className="small muted tnum">
                 已选 {selectedInstances.length} 台
-                {selectedInstances.length === MAX_DEPLOYMENT_NODES && "（已达单批上限，请分批部署）"}
+                {selectedInstances.length === MAX_DEPLOYMENT_NODES &&
+                  "（已达单批上限，请分批部署）"}
               </span>
               <button
                 className="primary sm"
@@ -534,14 +540,17 @@ export function ProjectDeployments({
                       aria-label="全选已部署实例"
                       checked={
                         envInstances.length > 0 &&
-                        (selectedInstances.length === MAX_DEPLOYMENT_NODES || envInstances.every((i) =>
-                          selectedInstances.includes(i.node_id),
-                        ))
+                        (selectedInstances.length === MAX_DEPLOYMENT_NODES ||
+                          envInstances.every((i) =>
+                            selectedInstances.includes(i.node_id),
+                          ))
                       }
                       onChange={(e) =>
                         setSelectedInstances(
                           e.target.checked
-                            ? envInstances.slice(0, MAX_DEPLOYMENT_NODES).map((i) => i.node_id)
+                            ? envInstances
+                                .slice(0, MAX_DEPLOYMENT_NODES)
+                                .map((i) => i.node_id)
                             : [],
                         )
                       }
@@ -568,7 +577,10 @@ export function ProjectDeployments({
                         <input
                           type="checkbox"
                           aria-label={`勾选实例 ${nodeName(instance.node_id)}`}
-                          disabled={!checked && selectedInstances.length >= MAX_DEPLOYMENT_NODES}
+                          disabled={
+                            !checked &&
+                            selectedInstances.length >= MAX_DEPLOYMENT_NODES
+                          }
                           checked={checked}
                           onChange={(e) =>
                             setSelectedInstances((ids) =>
@@ -605,14 +617,32 @@ export function ProjectDeployments({
                         </code>
                       </td>
                       <td>
-                        {instance.pending_transaction ? (
-                          <span className="badge warn">待回滚恢复</span>
-                        ) : (
-                          <span className="muted small">无待处理事务</span>
+                        {instance.stack?.recovery_required
+                          ? "需要恢复检查"
+                          : instance.pending_transaction
+                            ? "待回滚恢复"
+                            : "无待处理事务"}
+                        {instance.stack && (
+                          <StackDetails
+                            stack={instance.stack}
+                            fresh={
+                              !error &&
+                              !!nodes.find(
+                                (node) => node.id === instance.node_id,
+                              )?.online &&
+                              currentHealth(
+                                { ...instance, health: "healthy" },
+                                true,
+                              ) !== "unknown"
+                            }
+                          />
                         )}
                       </td>
                       <td>
-                        <div className="actions" style={{ justifyContent: "flex-start" }}>
+                        <div
+                          className="actions"
+                          style={{ justifyContent: "flex-start" }}
+                        >
                           {instance.pending_transaction ? (
                             <button
                               className="danger sm"
@@ -639,6 +669,12 @@ export function ProjectDeployments({
                                 instance: instance.id,
                                 node: nodeName(instance.node_id),
                                 environment: instance.environment,
+                                services: instance.stack
+                                  ? [
+                                      ...Object.keys(instance.stack.services),
+                                      ...Object.keys(instance.stack.jobs),
+                                    ]
+                                  : undefined,
                               })
                             }
                           >
@@ -665,7 +701,10 @@ export function ProjectDeployments({
               部署任务
               <span className="count">{environmentTasks.length}</span>
             </h3>
-            <p className="muted small" style={{ fontWeight: 400, marginTop: 2 }}>
+            <p
+              className="muted small"
+              style={{ fontWeight: 400, marginTop: 2 }}
+            >
               最近 200
               条任务。排队与待开始任务可取消，执行中的任务由节点完成并上报。
             </p>
@@ -693,7 +732,11 @@ export function ProjectDeployments({
             ))}
           </div>
         </div>
-        {cancelError && <p className="notice error" role="alert">{cancelError}</p>}
+        {cancelError && (
+          <p className="notice error" role="alert">
+            {cancelError}
+          </p>
+        )}
         {shownTasks.length ? (
           <>
             <div className="table-wrap">
@@ -872,7 +915,9 @@ export function ProjectDeployments({
                       部署环境
                       <select
                         value={draft.environment}
-                        onChange={(event) => changeEnvironment(event.target.value)}
+                        onChange={(event) =>
+                          changeEnvironment(event.target.value)
+                        }
                       >
                         {envOptions.map((environment) => (
                           <option key={environment} value={environment}>
@@ -1008,6 +1053,27 @@ export function ProjectDeployments({
                     </select>
                   </label>
 
+                  {draft.action !== "rollback" && selectedRelease?.images && (
+                    <details className="stack-details">
+                      <summary>
+                        查看版本镜像（
+                        {Object.keys(selectedRelease.images).length} 个组件）
+                      </summary>
+                      <p className="muted small">
+                        版本 {selectedRelease.version} · 节点 ctl 至少{" "}
+                        {selectedRelease.minimum_deployctl_version || "—"}
+                        。节点执行前会核对当前配置与数据卷；数据库镜像变更需单独执行维护或恢复。
+                      </p>
+                      {Object.entries(selectedRelease.images).map(
+                        ([name, image]) => (
+                          <p key={name}>
+                            <strong>{name}</strong>
+                            <code className="stack-image">{image}</code>
+                          </p>
+                        ),
+                      )}
+                    </details>
+                  )}
                   <div className="form-two">
                     <label>
                       主机端口
@@ -1063,7 +1129,10 @@ export function ProjectDeployments({
                   </p>
                 )}
                 {batchResults.length > 0 && (
-                  <ul aria-label="批量提交结果" style={{ margin: 0, paddingLeft: 18 }}>
+                  <ul
+                    aria-label="批量提交结果"
+                    style={{ margin: 0, paddingLeft: 18 }}
+                  >
                     {batchResults.map((result) => (
                       <li key={result.node_id} className="small">
                         {nodeName(result.node_id)}：

@@ -93,19 +93,22 @@ def parser():
     validate.add_argument('config')
     package = sub.add_parser('package', help='generate standard release archive and checksum')
     package.add_argument('--config', required=True)
-    package.add_argument('--image', required=True)
+    package.add_argument('--image', required=True, action='append',
+                         help='image digest; repeat NAME=DIGEST for multi-service packages')
     package.add_argument('--version', required=True)
     package.add_argument('--output', default='dist')
     package.add_argument('--commit', default='')
-    for name in ('install', 'upgrade', 'rollback', 'status', 'logs', 'restart', 'stop'):
+    for name in ('install', 'upgrade', 'maintain', 'rollback', 'recover', 'status', 'logs', 'restart', 'stop'):
         command = sub.add_parser(name)
         command.add_argument('application')
         command.add_argument('--env')
         command.add_argument('--prod', action='store_true', help='alias for --env prod')
         command.add_argument('--root', default=os.environ.get('DEPLOY_ROOT', '/opt/deployments'))
         command.add_argument('--config-root', default=os.environ.get('DEPLOY_CONFIG_ROOT', '/etc/deployctl'))
-        if name in ('install', 'upgrade'):
+        if name in ('install', 'upgrade', 'maintain'):
             command.add_argument('--quiet', action='store_true', help='hide progress; preserve result and errors')
+            command.add_argument('--run-job', action='append', default=[], metavar='NAME', help='select an explicit one-shot job')
+            command.add_argument('--plan', action='store_true', help='preview multi-service changes without changing deployed resources')
             command.add_argument('--release', help='legacy local archive or HTTPS URL')
             command.add_argument('--version', help='managed release version; default: environment target')
             command.add_argument('--target-dir', help='static public directory when no platform default is configured; saved on first install')
@@ -116,21 +119,41 @@ def parser():
                                  help='runtime value persisted after success; repeat for each key')
             command.add_argument('--set', action='append', default=[], metavar='KEY=value',
                                  help='invocation-local installation hook parameter; repeat for each key')
-        if name == 'upgrade':
+        if name in ('upgrade','maintain'):
             command.add_argument('--unset-env', action='append', default=[], metavar='KEY',
                                  help='remove a persisted runtime override; repeat for each key')
-        if name in ('install','upgrade'):
+        if name in ('install','upgrade','maintain'):
             command.add_argument('--port', type=int, help='override host port; preserved across upgrades')
             command.add_argument('--bind', help='override IPv4 bind address; default 127.0.0.1')
+        if name in ('status', 'logs', 'restart', 'stop'):
+            command.add_argument('--service', help='select a managed service')
+        if name == 'maintain':
+            command.add_argument('--service', action='append', required=True)
+            command.add_argument('--plan-id')
+        if name == 'recover':
+            command.add_argument('--operation', required=True, help='original pending multi-service transaction ID')
         if name == 'logs':
             command.add_argument('--tail', type=int, default=100)
+            command.add_argument('--source', choices=('runtime','app'), default='runtime')
+            command.add_argument('--client-config')
+            command.add_argument('--json', action='store_true')
+            command.add_argument('--before', type=int)
+            command.add_argument('--level', choices=('debug','info','warn','error','DEBUG','INFO','WARN','ERROR'))
+            for flag in ('user-id','device-id','model','request-id','trace-id','event','app-version','q','since','until','log-origin'):
+                command.add_argument('--'+flag)
     return result
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
-        if args.command == 'agent':
+        if args.command == 'logs' and args.source == 'app':
+            from .application_logs import dispatch
+            if args.prod:
+                if args.env and args.env != 'prod': raise ValueError('--prod conflicts with --env')
+                args.env = 'prod'
+            dispatch(args)
+        elif args.command == 'agent':
             from .node_agent import dispatch
             dispatch(args)
         elif args.command == 'updater':
@@ -220,7 +243,21 @@ def main(argv=None):
         elif args.command == 'validate':
             print(json.dumps(validate_deployment(read_yaml(args.config)), indent=2))
         elif args.command == 'package':
-            print(build_release(read_yaml(args.config), args.image, args.version, args.output, args.commit))
+            config = validate_deployment(read_yaml(args.config))
+            if config['schema_version'] == 2:
+                images = {}
+                for item in args.image:
+                    name, separator, digest = item.partition('=')
+                    if not separator or not name or not digest:
+                        raise ValueError('multi-service --image requires NAME=DIGEST')
+                    if name in images:
+                        raise ValueError('duplicate service image resolution')
+                    images[name] = digest
+            else:
+                if len(args.image) != 1:
+                    raise ValueError('single-service packages require exactly one --image')
+                images = args.image[0]
+            print(build_release(config, images, args.version, args.output, args.commit))
         else:
             from .contract import validate_name
             from .download import acquire_release
@@ -231,7 +268,7 @@ def main(argv=None):
                 args.env = 'prod'
             if args.env: validate_name(args.env, 'environment', 32)
             manager = None
-            if args.command in ('install', 'upgrade'):
+            if args.command in ('install', 'upgrade', 'maintain'):
                 from .progress import Progress
                 progress = Progress(enabled=not args.quiet)
                 if args.release and args.version: raise ValueError('--release conflicts with --version')
@@ -241,6 +278,13 @@ def main(argv=None):
                 if args.release:
                     if args.target_dir is not None:raise ValueError('--target-dir applies to managed static projects; legacy --release is Docker only')
                     if local_deployment_type(args.root,args.application,args.env)=='static':raise ValueError('static projects require managed releases; --release is Docker only')
+                job_options = {}
+                if args.command=='maintain':
+                    job_options['maintenance']={'services':args.service,'plan_id':args.plan_id}
+                if args.run_job:
+                    for name in args.run_job: validate_name(name, 'job')
+                    if len(set(args.run_job)) != len(args.run_job): raise ValueError('duplicate selected job')
+                    job_options.update(requested_jobs=args.run_job)
                 runtime_env = parse_assignments(args.env_var, 'env-var')
                 install_params = parse_assignments(args.set, 'installation parameters', reserve_platform=False)
                 unset_env = getattr(args, 'unset_env', [])
@@ -269,6 +313,7 @@ def main(argv=None):
                         args.env = resolution['environment']
                         static=resolution.get('deployment_type')=='static'
                         if static:
+                            if args.plan or job_options:raise ValueError('plan/job options require a multi-service Docker release')
                             if args.release:raise ValueError('--release does not apply to static projects')
                             if args.env_var or args.set or unset_env or args.port is not None or args.bind is not None:
                                 raise ValueError('Docker env/install parameters and port/bind flags do not apply to static files')
@@ -291,17 +336,34 @@ def main(argv=None):
                                 package = client.download_release(resolution,cache,progress=progress)
                         else:
                             import hashlib
-                            if manifest['image'] != resolution['release']['image'] or hashlib.sha256(package.read_bytes()).hexdigest()!=resolution['release']['sha256']:
+                            from .platform_client import release_matches
+                            if not release_matches(manifest, resolution) or hashlib.sha256(package.read_bytes()).hexdigest()!=resolution['release']['sha256']:
                                 raise ValueError('explicit package differs from the registered platform release')
                         cfg = resolution['configuration']
-                        managed = {'managed_runtime':cfg['runtime_env'], 'managed_params':cfg['install_params'],
+                        managed = {'managed_params':cfg['install_params'],
                                    'deployment_defaults':cfg['deployment_defaults'], 'management_source':{
                                    'origin':client.server,'project':args.application,'environment':args.env,
                                    'release_id':resolution['release']['id'],'revision_id':cfg['id']}}
+                        if resolution['schema_version'] == 3:
+                            managed['managed_configuration'] = {'config': cfg['config'], 'secrets': cfg['secrets']}
+                        else: managed['managed_runtime'] = cfg['runtime_env']
                     from contextlib import nullcontext
                     manager=Manager(args.root,args.config_root)
                     manager.progress=progress
-                    registry_context = client.registry_config(resolution['release']['image']) if client else nullcontext(None)
+                    if args.plan:
+                        plan = manager.plan(args.application, args.env, package,
+                                            upgrade=args.command in ('upgrade','maintain'),
+                                            port=args.port, bind=args.bind, runtime_env=runtime_env,
+                                            unset_env=unset_env, install_params=install_params, **managed, **job_options)
+                        print(json.dumps(plan, ensure_ascii=False, sort_keys=True))
+                        return 0
+                    if client:
+                        from .platform_client import release_images
+                        images = release_images(resolution['release'])
+                        if len({image.split('@')[0] for image in images.values()}) != 1:
+                            raise ValueError('managed service images must share the authorized project repository')
+                        registry_context = client.registry_config(next(iter(images.values())))
+                    else: registry_context = nullcontext(None)
                     from contextlib import ExitStack
                     with ExitStack() as stack:
                         with progress.stage('Preparing Registry authentication'):
@@ -309,9 +371,9 @@ def main(argv=None):
                         manager.driver.docker_config = docker_config
                         try:
                             state = manager.deploy(args.application, args.env, package,
-                                           upgrade=args.command == 'upgrade',
+                                           upgrade=args.command in ('upgrade','maintain'),
                                            port=getattr(args, 'port', None), bind=getattr(args, 'bind', None),
-                                           runtime_env=runtime_env, unset_env=unset_env, install_params=install_params, **managed)
+                                           runtime_env=runtime_env, unset_env=unset_env, install_params=install_params, **managed, **job_options)
                         except (ValueError,OSError,RuntimeError):
                             if client:
                                 with progress.stage('Submitting failure receipt (best effort)'):
@@ -322,6 +384,13 @@ def main(argv=None):
                         with progress.stage('Submitting deployment receipt (best effort)'):
                             report_receipt(client,resolution,args.config_root,True)
                 print(f"OK: {args.application}/{args.env} running {state['current']['version']}")
+            elif args.command == 'recover':
+                args.env = local_environment(args.root,args.application,args.env)
+                if local_deployment_type(args.root,args.application,args.env) == 'static':
+                    raise ValueError('recover requires a multi-service deployment')
+                manager = local_manager(args.root,args.config_root,args.application,args.env)
+                state = manager.recover(args.application, args.env, args.operation)
+                print(f"OK: recovered {args.application}/{args.env}; current={state['current']['version']}")
             elif args.command == 'rollback':
                 args.env = local_environment(args.root,args.application,args.env)
                 manager=local_manager(args.root,args.config_root,args.application,args.env)
@@ -333,7 +402,10 @@ def main(argv=None):
                 manager=local_manager(args.root,args.config_root,args.application,args.env)
                 if args.command == 'logs' and not 1 <= args.tail <= 10000:
                     raise ValueError('--tail must be 1..10000')
-                print(manager.operate(args.application, args.env, args.command, getattr(args, 'tail', 100)))
+                selector = {'service': args.service} if getattr(args, 'service', None) else {}
+                if selector and local_deployment_type(args.root, args.application, args.env) == 'static':
+                    raise ValueError('--service only applies to Docker services')
+                print(manager.operate(args.application, args.env, args.command, getattr(args, 'tail', 100), **selector))
         return 0
     except (ValueError, OSError, RuntimeError) as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
@@ -380,7 +452,7 @@ def local_deployment_type(root,app,env):
     validate_name(env,'environment',32)
     path=Path(root)/app/env/'state.json';reject_links(path)
     if not path.exists():return 'docker'
-    if not path.is_file() or path.stat().st_size>65536:raise ValueError('invalid local deployment state')
+    if not path.is_file() or path.stat().st_size>4*1024*1024:raise ValueError('invalid local deployment state')
     try:state=json.loads(path.read_text(encoding='utf-8'))
     except (UnicodeError,json.JSONDecodeError):raise ValueError('invalid local deployment state') from None
     if not isinstance(state,dict) or state.get('application')!=app or state.get('environment')!=env:raise ValueError('mismatched local deployment state')

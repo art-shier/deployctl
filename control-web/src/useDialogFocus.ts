@@ -12,7 +12,7 @@ export function useDialogFocus(open: boolean, close: () => void) {
     const controls = () =>
       Array.from(
         dialog.querySelectorAll<HTMLElement>(
-          "button, input, select, textarea, a[href], [tabindex]",
+          "button, input, select, textarea, a[href], summary, [tabindex]",
         ),
       ).filter(
         (el) =>

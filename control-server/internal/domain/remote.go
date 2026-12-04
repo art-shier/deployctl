@@ -47,8 +47,9 @@ func (m NodeMetrics) Validate() error {
 }
 
 type Node struct {
-	Metrics   *NodeMetrics `json:"metrics"`
-	MetricsAt *time.Time   `json:"metrics_at"`
+	Capabilities []string     `json:"capabilities,omitempty"`
+	Metrics      *NodeMetrics `json:"metrics"`
+	MetricsAt    *time.Time   `json:"metrics_at"`
 
 	NodeInput
 	PendingAuthorization bool       `json:"pending_authorization"`
@@ -89,13 +90,14 @@ type Binding struct {
 	BindAddress string `json:"bind_address"`
 }
 type Observation struct {
-	ID                 string   `json:"id"`
-	Project            string   `json:"project"`
-	Environment        string   `json:"environment"`
-	ActualVersion      string   `json:"actual_version"`
-	Health             string   `json:"health"`
-	Binding            *Binding `json:"binding"`
-	PendingTransaction bool     `json:"pending_transaction"`
+	Stack              *StackObservation `json:"stack,omitempty"`
+	ID                 string            `json:"id"`
+	Project            string            `json:"project"`
+	Environment        string            `json:"environment"`
+	ActualVersion      string            `json:"actual_version"`
+	Health             string            `json:"health"`
+	Binding            *Binding          `json:"binding"`
+	PendingTransaction bool              `json:"pending_transaction"`
 }
 type Instance struct {
 	Observation
@@ -104,6 +106,11 @@ type Instance struct {
 }
 
 func (o Observation) Validate() error {
+	if o.Stack != nil {
+		if err := o.Stack.Validate(); err != nil {
+			return err
+		}
+	}
 	if !remoteID.MatchString(o.ID) || ValidateName(o.Project, 48) != nil || ValidateName(o.Environment, 32) != nil {
 		return ErrInvalid
 	}
@@ -125,16 +132,31 @@ func (o Observation) Validate() error {
 }
 
 type TaskRequest struct {
-	NodeID      string  `json:"node_id"`
-	Environment string  `json:"environment"`
-	Action      string  `json:"action"`
-	Version     string  `json:"version,omitempty"`
-	RequestID   string  `json:"request_id"`
-	HostPort    *int    `json:"host_port,omitempty"`
-	BindAddress *string `json:"bind_address,omitempty"`
+	RequestedJobs []string `json:"requested_jobs,omitempty"`
+	NodeID        string   `json:"node_id"`
+	Environment   string   `json:"environment"`
+	Action        string   `json:"action"`
+	Version       string   `json:"version,omitempty"`
+	RequestID     string   `json:"request_id"`
+	HostPort      *int     `json:"host_port,omitempty"`
+	BindAddress   *string  `json:"bind_address,omitempty"`
 }
 
 func (r TaskRequest) Validate() error {
+	if len(r.RequestedJobs) > 128 {
+		return ErrInvalid
+	}
+	seen := map[string]bool{}
+	for _, name := range r.RequestedJobs {
+		if ValidateName(name, 48) != nil || seen[name] {
+			return ErrInvalid
+		}
+		seen[name] = true
+	}
+	if r.Action == "rollback" && len(r.RequestedJobs) > 0 {
+		return ErrInvalid
+	}
+
 	if !remoteID.MatchString(r.NodeID) || !remoteID.MatchString(r.RequestID) || ValidateName(r.Environment, 32) != nil || !slices.Contains([]string{"install", "upgrade", "rollback"}, r.Action) {
 		return ErrInvalid
 	}
@@ -182,6 +204,7 @@ type Task struct {
 	Result      *TaskResult `json:"result"`
 }
 type AgentTask struct {
+	RequestedJobs []string `json:"requested_jobs,omitempty"`
 	Task
 	Resolution  map[string]any `json:"resolution,omitempty"`
 	HostPort    *int           `json:"host_port"`

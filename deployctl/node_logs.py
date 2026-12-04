@@ -40,6 +40,9 @@ def validate_query(request):
     validate_name(request.get('project'))
     validate_name(request.get('environment'), 'environment', 32)
     source = request.get('source', 'runtime')
+    if request.get('service'):
+        validate_name(request['service'], 'service')
+        if source != 'runtime': raise ValueError('service selector requires runtime logs')
     if source not in ('runtime', 'archives', 'archive', 'deployment', 'failure'):
         raise ValueError('invalid log source')
     if source == 'deployment':
@@ -118,8 +121,9 @@ def bounded_command(command, limit, timeout=10):
 
 
 class NodeLogs:
-    def __init__(self, root):
+    def __init__(self, root, config_root=None):
         self.root = Path(root)
+        self.config_root = Path(config_root) if config_root is not None else None
 
     def folder(self, project, environment):
         validate_name(project)
@@ -181,8 +185,38 @@ class NodeLogs:
                         handle.write(row.encode())
             self.prune(folder)
 
-    def containers(self, project, environment):
-        from .runtime import project_name
+    def containers(self, project, environment, service=None):
+        from .runtime import project_name, Manager
+        home = self.root / project / environment
+        manager = Manager(self.root, self.config_root or self.root / '.no-configuration')
+        state = manager.state(home, project, environment)
+        if state['schema_version'] == 3:
+            if self.config_root is None: raise ValueError('stack configuration required')
+            from .stack_manager import StackManager
+            from .stack_jobs import JobDockerAdapter
+            stack = StackManager(manager, home, self.config_root / project / environment, project, environment)
+            if service is None:
+                result = []
+                for name,item in state['services'].items():
+                    if not item.get('retired'): result.extend(self.containers(project,environment,name))
+                return result
+            if service in state['services']:
+                item = state['services'][service]
+                snapshot = stack.load(item['snapshot'])
+                driver = stack.driver(snapshot,state)
+                info = driver.observe(service,expected_id=item['container_id'])
+                identity = info['container_id']
+            elif service in state['jobs']:
+                item = state['jobs'][service]
+                snapshot = stack.load(item['snapshot'])
+                driver = stack.driver(snapshot,state)
+                adapter = JobDockerAdapter(driver,service)
+                if adapter.inspect_job(item['container']) is None: return []
+                identity = driver.inspect('container',adapter.name(item['container']))['Id']
+            else: raise ValueError('unknown managed log service')
+            if not identity: return []
+            return [{'id':identity, 'version':snapshot.ref['version'], 'service':service, '_secrets':list(snapshot.values['secrets'].values())}]
+        if service not in (None,'app'): raise ValueError('legacy deployment has only app logs')
         output, truncated = bounded_command(['docker', 'ps', '-a', '--filter',
             'label=com.docker.compose.project=' + project_name(project, environment), '--filter',
             'label=com.docker.compose.service=app', '--no-trunc', '--format',
@@ -205,7 +239,10 @@ class NodeLogs:
             if request.get(key):
                 command.extend(['--' + key, request[key]])
         command.append(container['id'])
-        return bounded_command(command, limit)
+        text, clipped = bounded_command(command, limit)
+        for secret in container.get('_secrets',[]):
+            if secret: text = text.replace(secret,'[REDACTED]')
+        return text, clipped
 
     def atomic_write(self, path, raw):
         fd, name = tempfile.mkstemp(prefix='.pending-', dir=path.parent)
@@ -257,6 +294,36 @@ class NodeLogs:
             raise ValueError('incomplete archive')
         return {k: item[k] for k in ('id', 'version', 'container_id', 'captured_at', 'truncated')}
 
+    def failure_hook(self, home, request):
+        # Derive the only allowed directory from the managed project identity.
+        # Never follow an arbitrary path supplied through an exception message.
+        if self.config_root is None:
+            return '', False
+        try:
+            raw, clipped = self.read(home / 'last-failure.json', 4096)
+            if clipped:
+                return '', False
+            failure = json.loads(raw)
+            if not isinstance(failure, dict):
+                return '', False
+            phase = failure.get('phase')
+            if phase not in ('pre_install', 'post_install'):
+                return '', False
+            match = re.fullmatch(r'(?:pre_install|post_install) failed \([^\n]{1,160}\); protected log: ([^\n]{1,2048})', failure.get('reason', ''))
+            if not match:
+                return '', False
+            supplied = Path(match[1])
+            if not re.fullmatch(r'[a-f0-9]{32}-' + phase + r'-[a-f0-9]{32}\.log', supplied.name):
+                return '', False
+            expected = self.config_root / request['project'] / request['environment'] / 'hook-logs' / supplied.name
+            if supplied != expected.absolute():
+                return '', False
+            text, clipped = self.read(expected, 64 * 1024)
+            return '\n[Installation hook diagnostics]\n' + text, clipped
+        except (OSError, ValueError, TypeError):
+            # Missing/corrupt hook diagnostics must not hide the application log.
+            return '', False
+
     def query(self, request):
         validate_query(request)
         result = dict(text='', truncated=False, sources=[], error='')
@@ -284,15 +351,27 @@ class NodeLogs:
                 clipped = clipped or '"stage": "log_truncated"' in text[-256:]
             elif source == 'failure':
                 text, clipped = self.read(folder.parent / 'last-failure.log', QUERY_BYTES)
+                hook, hook_clipped = self.failure_hook(folder.parent, request)
+                text += hook
+                clipped = clipped or hook_clipped
             if source == 'runtime':
-                containers = self.containers(request['project'], request['environment'])
+                containers = (self.containers(request['project'], request['environment'],request['service'])
+                              if request.get('service') else self.containers(request['project'], request['environment']))
                 if not containers:
                     result['error'] = 'container_unavailable'
                     return result
                 # Runtime query targets the managed app container, never a supplied ID.
-                if len(containers) != 1:
+                if len(containers) != 1 and not all(item.get('service') for item in containers):
                     raise RuntimeError('ambiguous_container')
-                text, clipped = self.runtime_text(containers[0], request)
+                chunks=[]; clipped=False; remaining=QUERY_BYTES
+                for item in containers:
+                    if remaining <= 1024:
+                        clipped=True; break
+                    part, shortened = self.runtime_text(item,request,remaining-256)
+                    if len(containers)>1: part='['+item['service']+']\n'+part
+                    chunks.append(part); remaining -= len(part.encode())+1
+                    clipped = clipped or shortened
+                text='\n'.join(chunks)
                 # Docker tail may have omitted earlier lines; make that boundary explicit.
                 clipped = clipped or len(text.splitlines()) >= request.get('tail', 200)
             result['text'], limited = select_text(text, request)

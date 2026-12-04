@@ -1,6 +1,8 @@
 package domain
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestRemoteValidation(t *testing.T) {
 	for _, action := range []string{"install", "upgrade", "rollback"} {
@@ -59,6 +61,24 @@ func TestRemoteReportProtocolValidation(t *testing.T) {
 	for _, r := range invalid {
 		if r.Validate() == nil {
 			t.Fatal("unsafe report accepted", r)
+		}
+	}
+}
+
+func TestTaskJobInputsValidation(t *testing.T) {
+	valid := TaskRequest{NodeID: NewID(), Environment: "prod", Action: "install", RequestID: NewID(), RequestedJobs: []string{"restore"}}
+	if err := valid.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*TaskRequest){
+		func(r *TaskRequest) { r.Action = "rollback" },
+		func(r *TaskRequest) { r.RequestedJobs = []string{"restore", "restore"} },
+		func(r *TaskRequest) { r.RequestedJobs = []string{"../restore"} },
+	} {
+		r := valid
+		mutate(&r)
+		if r.Validate() == nil {
+			t.Fatal("accepted invalid job inputs")
 		}
 	}
 }
