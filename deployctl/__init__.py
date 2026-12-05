@@ -1,3 +1,3 @@
 """Standard release packaging and Docker Compose deployment."""
 
-__version__ = '1.21.4'
+__version__ = '1.22.0'

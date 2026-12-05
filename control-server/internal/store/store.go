@@ -400,7 +400,7 @@ func scanRelease(row scanner) (domain.Release, error) {
 }
 
 func (s *Store) GetReleaseByVersion(ctx context.Context, project, version string) (domain.Release, error) {
-	return scanRelease(s.pool.QueryRow(ctx, "SELECT data,status FROM ctl_releases WHERE project=$1 AND version=$2 AND EXISTS(SELECT 1 FROM ctl_projects p WHERE p.slug=$1 AND p.deleted_at IS NULL)", project, version))
+	return scanRelease(s.pool.QueryRow(ctx, "SELECT data,status FROM ctl_releases WHERE project=$1 AND version=$2 AND status<>'deleted' AND EXISTS(SELECT 1 FROM ctl_projects p WHERE p.slug=$1 AND p.deleted_at IS NULL)", project, version))
 }
 func (s *Store) PublishRelease(ctx context.Context, r domain.Release, stable bool, actor string) (domain.Release, error) {
 	return s.PublishReleaseChecked(ctx, r, stable, actor, nil)
@@ -497,7 +497,7 @@ func (s *Store) ListReleases(ctx context.Context, project string) ([]domain.Rele
 	if _, err := s.GetProject(ctx, project); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, "SELECT data,status FROM ctl_releases WHERE project=$1 ORDER BY data->>'created_at' DESC", project)
+	rows, err := s.pool.Query(ctx, "SELECT data,status FROM ctl_releases WHERE project=$1 AND status<>'deleted' ORDER BY data->>'created_at' DESC", project)
 	if err != nil {
 		return nil, err
 	}
@@ -524,7 +524,7 @@ func (s *Store) RetireRelease(ctx context.Context, project, version, actor strin
 	if _, err = scanProject(tx.QueryRow(ctx, "SELECT data FROM ctl_projects WHERE slug=$1 AND deleted_at IS NULL FOR UPDATE", project)); err != nil {
 		return err
 	}
-	cmd, err := tx.Exec(ctx, "UPDATE ctl_releases SET status='retired' WHERE project=$1 AND version=$2", project, version)
+	cmd, err := tx.Exec(ctx, "UPDATE ctl_releases SET status='retired' WHERE project=$1 AND version=$2 AND status IN ('published','retired')", project, version)
 	if err != nil {
 		return err
 	}

@@ -62,7 +62,7 @@ for (const width of [1440, 390]) {
       await route.fulfill({ json: body });
     });
     await page.goto("/#project/notes");
-    await page.getByRole("tab", { name: "镜像管理" }).click();
+    await page.getByRole("button", { name: "项目镜像仓库" }).click();
     const remove = page.getByRole("button", { name: /删除镜像/ });
     await expect(remove).toBeEnabled();
     await remove.click();

@@ -18,7 +18,7 @@ import time
 from . import __version__
 from .host_metrics import HostMetrics
 from .node_logs import NodeLogs
-from .contract import validate_name
+from .contract import validate_name, version
 from .platform_client import PlatformClient, PlatformError, validate_defaults, validate_origin, validate_resolution, validate_token, release_images
 from .platform_credentials import Credentials
 from .progress import Progress
@@ -101,7 +101,7 @@ def validate_task(value, node_id):
         raise ValueError('invalid agent task')
     for key in ('id', 'instance_id', 'node_id'):
         validate_id(value.get(key))
-    if value['node_id'] != node_id or value.get('action') not in ('install', 'upgrade', 'rollback'):
+    if value['node_id'] != node_id or value.get('action') not in ('install', 'upgrade', 'rollback', 'stop', 'uninstall'):
         raise ValueError('task is not authorized for this node or operation')
     if value.get('status') not in ('leased', 'running'):
         raise ValueError('task is not executable')
@@ -116,9 +116,11 @@ def validate_task(value, node_id):
     if len(set(requested)) != len(requested): raise ValueError('duplicate selected job')
     if requested and (value['action'] == 'rollback' or (value.get('resolution') or {}).get('schema_version') != 3):
         raise ValueError('job inputs require a multi-service deployment')
-    if value['action'] == 'rollback':
-        if value.get('resolution') or overrides:
-            raise ValueError('rollback must use local verified snapshot')
+    if value['action'] in ('rollback', 'stop', 'uninstall'):
+        if value['action'] != 'rollback':
+            version(value.get('version'))
+        if value.get('resolution') or overrides or requested:
+            raise ValueError('operation must use local verified snapshot')
     else:
         resolution = copy.deepcopy(value.get('resolution'))
         if not isinstance(resolution, dict) or not isinstance(resolution.get('release'), dict):
@@ -238,7 +240,10 @@ class RuntimeExecutor:
         old_progress = manager.progress
         manager.progress = AgentProgress(stage, getattr(self, "log_event", None))
         try:
-            if task['action'] == 'rollback':
+            if task['action'] in ('stop', 'uninstall'):
+                stage('deploying')
+                manager.operate(task['project'], task['environment'], task['action'], expected_version=task['version'])
+            elif task['action'] == 'rollback':
                 stage('rollback')
                 manager.rollback(task['project'], task['environment'])
             else:
@@ -281,10 +286,17 @@ class RuntimeExecutor:
         try:
             home, folder = self.manager.paths(instance['project'], instance['environment'])
             with service_lock(home / '.lock'):
-                state = self.manager.state(home, instance['project'], instance['environment'])
+                state = self.manager.state(home, instance['project'], instance['environment'], uninstall=True)
+                if (home / 'uninstall.json').exists():
+                    result['actual_version'] = (state['current'] or {}).get('version', '')
+                    result['pending_transaction'] = True
+                    return result
                 result['pending_transaction'] = bool(state['transaction'])
                 current = state['current']
                 if current: result['actual_version'] = current['version']
+                if not current and not state['transaction']:
+                    result['health'] = 'not_installed'
+                    return result
                 if state['schema_version'] == 3:
                     from .stack_manager import StackManager
                     binding = state['binding']
@@ -518,7 +530,7 @@ class Agent:
         busy = self.worker is not None and self.worker.is_alive()
         observations = [v for k, v in samples.items() if not (busy and k == self.active_instance)]
         body = {'agent_version': __version__, 'platform': platform.system().lower() + '/' + platform.machine(),
-                'docker_available': self.docker_ok, 'instances': observations, 'capabilities':['multi_service_v1']}
+                'docker_available': self.docker_ok, 'instances': observations, 'capabilities':['multi_service_v1','instance_lifecycle_v1']}
         if self.metrics_supported:
             body['metrics'] = self.host_metrics.sample()
         response = self.client.json('POST', '/api/v1/node/heartbeat', body)

@@ -153,14 +153,14 @@ func (r TaskRequest) Validate() error {
 		}
 		seen[name] = true
 	}
-	if r.Action == "rollback" && len(r.RequestedJobs) > 0 {
+	if !RequiresRelease(r.Action) && len(r.RequestedJobs) > 0 {
 		return ErrInvalid
 	}
 
-	if !remoteID.MatchString(r.NodeID) || !remoteID.MatchString(r.RequestID) || ValidateName(r.Environment, 32) != nil || !slices.Contains([]string{"install", "upgrade", "rollback"}, r.Action) {
+	if !remoteID.MatchString(r.NodeID) || !remoteID.MatchString(r.RequestID) || ValidateName(r.Environment, 32) != nil || !slices.Contains([]string{"install", "upgrade", "rollback", "stop", "uninstall"}, r.Action) {
 		return ErrInvalid
 	}
-	if r.Action == "rollback" && (r.Version != "" || r.HostPort != nil || r.BindAddress != nil) {
+	if !RequiresRelease(r.Action) && (r.Version != "" || r.HostPort != nil || r.BindAddress != nil) {
 		return ErrInvalid
 	}
 	if r.Version != "" && r.Version != "stable" && ValidateVersion(r.Version) != nil {
@@ -243,3 +243,5 @@ func (r TaskReport) Validate() error {
 	}
 	return nil
 }
+
+func RequiresRelease(action string) bool { return action == "install" || action == "upgrade" }

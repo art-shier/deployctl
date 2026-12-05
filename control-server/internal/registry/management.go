@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -283,3 +284,38 @@ func (v Verifier) ImportDockerArchive(ctx context.Context, allowed, tag, file st
 }
 
 func (v Verifier) RegistryOrigin() string { return v.InternalURL }
+
+// DeleteUnusedManifests also protects child manifests reached through retained multi-platform indexes.
+func (v Verifier) DeleteUnusedManifests(ctx context.Context, repository string, unused, kept []string) error {
+	session, err := v.managedSession(repository, "pull")
+	if err != nil {
+		return err
+	}
+	protected := map[string]bool{}
+	for _, image := range kept {
+		_, digest, _ := strings.Cut(image, "@")
+		if protected[digest] {
+			continue
+		}
+		graph := manifestGraph{session, repository, map[string]manifest{}, map[string]int64{}}
+		if err = graph.read(ctx, digest, 0); err != nil {
+			if errors.Is(err, domain.ErrNotFound) && len(graph.nodes) == 0 {
+				continue
+			}
+			return err
+		}
+		for child := range graph.nodes {
+			protected[child] = true
+		}
+	}
+	for _, image := range unused {
+		_, digest, _ := strings.Cut(image, "@")
+		if protected[digest] {
+			continue
+		}
+		if err = v.DeleteManifest(ctx, repository, digest); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}

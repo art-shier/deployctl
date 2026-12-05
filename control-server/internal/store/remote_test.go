@@ -88,6 +88,37 @@ func TestRemoteEnrollmentAndFrozenTaskLifecycle(t *testing.T) {
 	if _, err = s.ReportNodeTask(ctx, n.ID, task.ID, report); !errors.Is(err, domain.ErrConflict) {
 		t.Fatal("terminal changed", err)
 	}
+	req.Action, req.RequestID = "uninstall", domain.NewID()
+	if _, err = s.CreateTask(ctx, "notes", req, owner); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatal("old agent accepted lifecycle operation", err)
+	}
+	if _, _, err = s.HeartbeatNodeCapabilities(ctx, n.ID, "1.22.0", "linux", true, nil, []string{"instance_lifecycle_v1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"stop", "uninstall"} {
+		req.Action, req.RequestID = action, domain.NewID()
+		task, err = s.CreateTask(ctx, "notes", req, owner)
+		if err != nil || task.Version != obs.ActualVersion {
+			t.Fatal("local version", task.Version, err)
+		}
+		claimed, err = s.PollNode(ctx, n.ID)
+		if err != nil || claimed == nil || claimed.ID != task.ID || claimed.Resolution != nil {
+			t.Fatal("local task", err)
+		}
+		if _, err = s.StartNodeTask(ctx, n.ID, task.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.NodeTaskMaterial(ctx, n.ID, task.ID); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatal("material access", err)
+		}
+		obs.Health = "stopped"
+		if action == "uninstall" {
+			obs.ActualVersion, obs.Health = "", "not_installed"
+		}
+		if _, err = s.ReportNodeTask(ctx, n.ID, task.ID, domain.TaskReport{Status: "succeeded", Stage: "completed", Observation: &obs}); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestRemoteConcurrentRequestRetries(t *testing.T) {

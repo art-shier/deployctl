@@ -165,17 +165,7 @@ func (s *Server) publish(w http.ResponseWriter, r *http.Request, p auth.Principa
 			return artifacts.PublishTempFile(s.options.ArtifactsDir, temporary, pack.Release)
 		}
 		for _, image := range pack.Release.ImageReferences() {
-			var err error
-			if proof != "" {
-				verifier, ok := s.options.Verifier.(ProofManifestVerifier)
-				if !ok {
-					return domain.ErrInvalid
-				}
-				err = verifier.CheckManifestWithToken(r.Context(), image, project.ImageRepository, proof)
-			} else {
-				err = s.options.Verifier.CheckManifest(r.Context(), image, project.ImageRepository)
-			}
-			if err != nil {
+			if err := s.checkReleaseImage(r.Context(), image, project.ImageRepository, proof); err != nil {
 				return err
 			}
 		}
@@ -311,4 +301,27 @@ func (s *Server) registryToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, 200, map[string]any{"token": token, "access_token": token, "expires_in": 300, "issued_at": now.Format(time.RFC3339)})
+}
+
+func (s *Server) deleteRelease(w http.ResponseWriter, r *http.Request, p auth.Principal) error {
+	if err := owner(p); err != nil {
+		return err
+	}
+	err := s.store.DeleteRelease(r.Context(), r.PathValue("slug"), r.PathValue("version"), p.ID, func(project domain.Project, unused, kept []string) error {
+		if strings.Split(project.ImageRepository, "/")[0] != s.options.RegistryPublicHost {
+			return nil
+		}
+		manager, ok := s.options.Verifier.(interface {
+			DeleteUnusedManifests(context.Context, string, []string, []string) error
+		})
+		if !ok {
+			return domain.ErrInvalid
+		}
+		return manager.DeleteUnusedManifests(r.Context(), project.ImageRepository, unused, kept)
+	})
+	if err != nil {
+		return err
+	}
+	reply(w, 200, map[string]bool{"ok": true})
+	return nil
 }

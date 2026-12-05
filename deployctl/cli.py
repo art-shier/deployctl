@@ -98,7 +98,7 @@ def parser():
     package.add_argument('--version', required=True)
     package.add_argument('--output', default='dist')
     package.add_argument('--commit', default='')
-    for name in ('install', 'upgrade', 'maintain', 'rollback', 'recover', 'status', 'logs', 'restart', 'stop'):
+    for name in ('install', 'upgrade', 'maintain', 'rollback', 'recover', 'status', 'logs', 'restart', 'stop', 'uninstall'):
         command = sub.add_parser(name)
         command.add_argument('application')
         command.add_argument('--env')

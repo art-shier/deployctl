@@ -23,9 +23,11 @@ export function useDialogFocus(open: boolean, close: () => void) {
     (controls()[0] ?? dialog).focus();
 
     const handleKey = (event: KeyboardEvent) => {
-      const dialogs = document.querySelectorAll(
-        '[role="dialog"][aria-modal="true"]',
-      );
+      const dialogs = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[role="dialog"][aria-modal="true"]',
+        ),
+      ).filter((el) => el.getClientRects().length > 0);
       if (dialogs[dialogs.length - 1] !== dialog) return;
       if (event.key === "Escape") {
         event.preventDefault();

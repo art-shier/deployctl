@@ -60,6 +60,9 @@ func TestDeleteAllowsPublishedAndTaggedIndexChildrenAndRejectsExternal(t *testin
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	v := Verifier{InternalURL: server.URL, PublicHost: "registry.test", Signer: &auth.RegistrySigner{Key: key, Issuer: "test", Service: "test"}}
 	ctx := context.Background()
+	if err := v.DeleteUnusedManifests(ctx, "registry.test/notes", []string{"registry.test/notes@" + digest}, []string{"registry.test/notes@" + index}); err != nil || deleted != 0 {
+		t.Fatal("deleted a child still referenced by another release", deleted, err)
+	}
 	if err := v.DeleteManifest(ctx, "registry.test/notes", digest); err != nil || deleted != 1 {
 		t.Fatal("published index child deletion rejected", deleted, err)
 	}

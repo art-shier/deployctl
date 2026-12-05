@@ -86,6 +86,24 @@ func TestMultiServicePublishVerifiesEveryImageAndResolvesNewProtocol(t *testing.
 			if err != nil || response.Code != 201 {
 				t.Fatal("publication failed", err, response.Body.String())
 			}
+			owner := auth.Principal{Role: "owner", ID: "owner"}
+			overview := httptest.NewRecorder()
+			preview := httptest.NewRequest("GET", "/api/v1/projects/lifelog/deployment-package?environment=prod", nil)
+			preview.SetPathValue("slug", "lifelog")
+			if err = api.deploymentPackage(overview, preview, owner); err != nil {
+				t.Fatal(err)
+			}
+			var info struct {
+				Version    string
+				Components map[string]any
+				Endpoint   struct {
+					Name      string
+					Container int `json:"container_port"`
+				}
+			}
+			if json.Unmarshal(overview.Body.Bytes(), &info) != nil || info.Version != "v2.0.1" || len(info.Components) != 3 || info.Endpoint.Name != "api.http" || info.Endpoint.Container != 8080 {
+				t.Fatal(overview.Body.String())
+			}
 			request = httptest.NewRequest("POST", "/api/v1/projects/lifelog/resolve", strings.NewReader(`{"environment":"prod"}`))
 			request.Header.Set("Content-Type", "application/json")
 			request.SetPathValue("slug", "lifelog")

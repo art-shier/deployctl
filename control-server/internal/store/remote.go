@@ -418,16 +418,20 @@ func (s *Store) remoteAuthorization(ctx context.Context, tx pgx.Tx, n domain.Nod
 	if err != nil {
 		return err
 	}
+	lifecycle := t.Action == "stop" || t.Action == "uninstall"
+	if lifecycle && !slices.Contains(n.Capabilities, "instance_lifecycle_v1") {
+		return domain.ErrForbidden
+	}
 	if t.InstanceID != "" && t.Action != "rollback" {
 		instance, e := scanInstance(tx.QueryRow(ctx, "SELECT data FROM ctl_instances WHERE id=$1 AND node_id=$2", t.InstanceID, n.ID))
 		if e != nil {
 			return e
 		}
-		if instance.PendingTransaction {
+		if instance.PendingTransaction && t.Action != "uninstall" {
 			return domain.ErrForbidden
 		}
 	}
-	if t.Action != "rollback" {
+	if domain.RequiresRelease(t.Action) {
 		var ciphertext []byte
 		e := tx.QueryRow(ctx, "SELECT ciphertext FROM ctl_remote_tasks WHERE id=$1", t.ID).Scan(&ciphertext)
 		if e == nil {
@@ -516,6 +520,9 @@ func (s *Store) CreateTask(ctx context.Context, project string, request domain.T
 		return task, err
 	}
 	instance, err := scanInstance(tx.QueryRow(ctx, "SELECT data FROM ctl_instances WHERE node_id=$1 AND project=$2 AND environment=$3 FOR UPDATE", n.ID, project, request.Environment))
+	if errors.Is(err, domain.ErrNotFound) && (request.Action == "stop" || request.Action == "uninstall") {
+		return task, domain.ErrNotFound
+	}
 	if errors.Is(err, domain.ErrNotFound) {
 		instance = domain.Instance{Observation: domain.Observation{ID: domain.NewID(), Project: project, Environment: request.Environment, Health: "not_installed"}, NodeID: n.ID}
 		b, _ := json.Marshal(instance)
@@ -525,11 +532,17 @@ func (s *Store) CreateTask(ctx context.Context, project string, request domain.T
 		return task, mapped(err)
 	}
 	task.InstanceID = instance.ID
-	if instance.PendingTransaction && request.Action != "rollback" {
+	if request.Action == "stop" || request.Action == "uninstall" {
+		if instance.ActualVersion == "" {
+			return task, domain.ErrConflict
+		}
+		task.Version = instance.ActualVersion
+	}
+	if instance.PendingTransaction && request.Action != "rollback" && request.Action != "uninstall" {
 		return task, domain.ErrConflict
 	}
 	frozen := frozenTask{Request: request}
-	if request.Action != "rollback" {
+	if domain.RequiresRelease(request.Action) {
 		rev, e := s.projectRevision(ctx, tx, p, request.Environment)
 		if e != nil {
 			return task, e
@@ -592,7 +605,7 @@ func (s *Store) agentTask(ctx context.Context, tx pgx.Tx, t domain.Task) (domain
 	out.RequestedJobs = f.Request.RequestedJobs
 	out.HostPort = f.Request.HostPort
 	out.BindAddress = f.Request.BindAddress
-	if t.Action != "rollback" {
+	if domain.RequiresRelease(t.Action) {
 		r, v := f.Resolved.Release, f.Resolved.Revision
 		out.Resolution = r.DockerResolution(t.Environment, "/api/v1/node/tasks/"+t.ID+"/package", v)
 	}
@@ -868,7 +881,7 @@ func (s *Store) NodeTaskMaterial(ctx context.Context, node, id string) (domain.R
 	if err != nil {
 		return release, err
 	}
-	if !n.Enabled || !slices.Contains([]string{"leased", "running"}, t.Status) || t.Action == "rollback" {
+	if !n.Enabled || !slices.Contains([]string{"leased", "running"}, t.Status) || !domain.RequiresRelease(t.Action) {
 		return release, domain.ErrForbidden
 	}
 	if t.Status == "leased" {

@@ -5,7 +5,7 @@ import (
 )
 
 func TestRemoteValidation(t *testing.T) {
-	for _, action := range []string{"install", "upgrade", "rollback"} {
+	for _, action := range []string{"install", "upgrade", "rollback", "stop", "uninstall"} {
 		if err := (TaskRequest{NodeID: NewID(), Environment: "prod", Action: action, RequestID: NewID()}).Validate(); err != nil {
 			t.Fatal(action, err)
 		}
