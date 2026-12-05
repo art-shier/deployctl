@@ -41,6 +41,14 @@ const actionNames: Record<string, string> = {
   uninstall: "卸载部署",
 };
 
+const actionDescriptions: Record<DeploymentDraft["action"], string> = {
+  install: "选择要安装的版本和目标节点。",
+  upgrade: "选择升级版本和需要更新的节点。",
+  rollback: "使用所选节点上已验证的部署快照恢复服务。",
+  stop: "停止所选节点上的应用服务，保留容器和镜像。",
+  uninstall: "移除所选节点上的部署容器，保留数据卷和配置。",
+};
+
 export function ProjectDeployments({
   project,
   initialVersion = "",
@@ -947,13 +955,15 @@ export function ProjectDeployments({
             className="drawer-panel"
             role="dialog"
             aria-modal="true"
-            aria-label="创建部署任务"
+            aria-labelledby="deployment-action-title"
           >
             <div className="drawer-head">
               <div>
-                <h3>创建部署任务 · {project.slug}</h3>
+                <h3 id="deployment-action-title">
+                  {actionNames[draft.action]} · {project.slug}
+                </h3>
                 <p className="xs muted" style={{ marginTop: 2 }}>
-                  任务创建时冻结版本与配置，各节点独立执行并上报。
+                  {actionDescriptions[draft.action]}
                 </p>
               </div>
               <button

@@ -699,7 +699,8 @@ for (const [action, label] of [["stop", "停止服务"], ["uninstall", "卸载�
     await page.getByRole("tab", { name: "部署", exact: true }).click();
     const row = page.getByRole("row").filter({ hasText: "Server A" });
     await row.getByRole("button", { name: label, exact: true }).click();
-    const dialog = page.getByRole("dialog");
+    const dialog = page.getByRole("dialog", { name: label + " · notes" });
+    await expect(dialog.getByRole("heading", { name: label + " · notes" })).toBeVisible();
     await expect(dialog.getByLabel("部署版本")).toHaveCount(0);
     await expect(dialog.getByLabel("主机端口")).toHaveCount(0);
     await dialog.getByRole("button", { name: "确认" + label }).click();
