@@ -1086,7 +1086,7 @@ function ProjectView({
           <section className="resource-danger-section">
             <h3>移除项目</h3>
             <p className="muted small">
-              从管理台移除后停止后续发布与部署，保留已安装内容、制品和审计，标识不能复用。
+              如需清理服务器，请先在部署页卸载各节点的部署。移除项目后将停止后续发布与部署，保留已安装内容、制品和审计，项目标识不能复用。
             </p>
             <button
               className="danger"

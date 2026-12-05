@@ -203,17 +203,26 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(args['upgrade'])
         self.assertIsNone(manager.driver.docker_config)
 
+    def test_lifecycle_tasks_only_accept_local_version(self):
+        for action in ('stop', 'uninstall'):
+            local = dict(task(), action=action, resolution=None)
+            agent.validate_task(local, NODE)
+            for extra in ({'version': ''}, {'host_port': 8081}, {'requested_jobs': ['restore']},
+                          {'resolution': task()['resolution']}):
+                with self.assertRaises(ValueError):
+                    agent.validate_task(dict(local, **extra), NODE)
+
     def test_deployment_waits_for_its_own_observer_instead_of_failing_file_lock(self):
         from deployctl.runtime import Manager
         manager = Manager(self.home / 'apps', self.home / 'config', driver=Mock())
         executor = agent.RuntimeExecutor(manager, self.client)
         entered, release, rolled = threading.Event(), threading.Event(), threading.Event()
         original_state = manager.state
-        def slow_state(home, app, env):
+        def slow_state(home, app, env, **options):
             entered.set()
             if not release.wait(3):
                 raise AssertionError('observer not released')
-            return original_state(home, app, env)
+            return original_state(home, app, env, **options)
         errors = []
         def rollback(app, env):
             home, _ = manager.paths(app, env)

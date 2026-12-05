@@ -37,6 +37,8 @@ const actionNames: Record<string, string> = {
   install: "安装",
   upgrade: "升级",
   rollback: "回滚",
+  stop: "停止服务",
+  uninstall: "卸载部署",
 };
 
 export function ProjectDeployments({
@@ -203,7 +205,13 @@ export function ProjectDeployments({
   const selectedRelease = releases.find(
     (release) => release.version === draft.version,
   );
-  const lookupEndpoint = drawerOpen && draft.action !== "rollback";
+  const lifecycle = draft.action === "stop" || draft.action === "uninstall";
+  const supportsLifecycle = (id: string) =>
+    nodes.some(
+      (n) => n.id === id && n.capabilities?.includes("instance_lifecycle_v1"),
+    ) && !!findInstance(instances, id, draft.environment)?.actual_version;
+  const lookupEndpoint =
+    drawerOpen && !lifecycle && draft.action !== "rollback";
   const packageState = usePackageInfo(
     project.slug,
     lookupEndpoint ? draft.version : undefined,
@@ -227,6 +235,7 @@ export function ProjectDeployments({
   );
   const needsRollback =
     draft.action !== "rollback" &&
+    draft.action !== "uninstall" &&
     remainingNodes.some(
       (id) =>
         findInstance(instances, id, draft.environment)?.pending_transaction,
@@ -374,7 +383,9 @@ export function ProjectDeployments({
             task.environment === draft.environment &&
             activeTask(task.status),
         );
-        return node.enabled && !running;
+        return (
+          node.enabled && !running && (!lifecycle || supportsLifecycle(node.id))
+        );
       })
       .slice(0, MAX_DEPLOYMENT_NODES)
       .map((node) => node.id);
@@ -583,6 +594,7 @@ export function ProjectDeployments({
               <tbody>
                 {envInstances.map((instance) => {
                   const node = nodes.find((n) => n.id === instance.node_id);
+                  const canManageInstance = supportsLifecycle(instance.node_id);
                   const checked = selectedInstances.includes(instance.node_id);
                   return (
                     <tr
@@ -672,11 +684,53 @@ export function ProjectDeployments({
                             <button
                               className="sm"
                               onClick={() =>
-                                openDrawer("upgrade", [instance.node_id])
+                                openDrawer(
+                                  instance.health === "not_installed"
+                                    ? "install"
+                                    : "upgrade",
+                                  [instance.node_id],
+                                )
                               }
                             >
-                              升级
+                              {instance.health === "not_installed"
+                                ? "重新安装"
+                                : "升级"}
                             </button>
+                          )}
+                          {instance.health !== "not_installed" && (
+                            <>
+                              <button
+                                className="sm"
+                                disabled={
+                                  !canManageInstance ||
+                                  instance.pending_transaction
+                                }
+                                title={
+                                  canManageInstance
+                                    ? undefined
+                                    : "需要已安装的版本和支持实例操作的节点 Agent（1.22.0 起）"
+                                }
+                                onClick={() =>
+                                  openDrawer("stop", [instance.node_id])
+                                }
+                              >
+                                停止服务
+                              </button>
+                              <button
+                                className="sm danger"
+                                disabled={!canManageInstance}
+                                title={
+                                  canManageInstance
+                                    ? undefined
+                                    : "需要已安装的版本和支持实例操作的节点 Agent（1.22.0 起）"
+                                }
+                                onClick={() =>
+                                  openDrawer("uninstall", [instance.node_id])
+                                }
+                              >
+                                卸载部署
+                              </button>
+                            </>
                           )}
                           <button
                             className="sm"
@@ -957,6 +1011,8 @@ export function ProjectDeployments({
                         <option value="install">安装</option>
                         <option value="upgrade">升级</option>
                         <option value="rollback">回滚</option>
+                        <option value="stop">停止服务</option>
+                        <option value="uninstall">卸载部署</option>
                       </select>
                     </label>
                   </div>
@@ -1014,6 +1070,7 @@ export function ProjectDeployments({
                             disabled={
                               !selectedNodes.includes(node.id) &&
                               (running ||
+                                (lifecycle && !supportsLifecycle(node.id)) ||
                                 !node.enabled ||
                                 selectedNodes.length >= MAX_DEPLOYMENT_NODES)
                             }
@@ -1028,7 +1085,11 @@ export function ProjectDeployments({
                           />
                           <span>
                             <strong>{node.name}</strong> · {nodeLabel(node)}
-                            {running ? " · 已有未完成任务" : ""}
+                            {running
+                              ? " · 已有未完成任务"
+                              : lifecycle && !supportsLifecycle(node.id)
+                                ? " · 需要已部署实例及支持此操作的 Agent"
+                                : ""}
                           </span>
                         </label>
                       );
@@ -1049,98 +1110,114 @@ export function ProjectDeployments({
                     </p>
                   )}
 
-                  <label>
-                    部署版本
-                    <select
-                      value={draft.version}
-                      disabled={draft.action === "rollback"}
-                      onChange={(event) =>
-                        update({ version: event.target.value })
-                      }
-                    >
-                      <option value="">使用环境目标版本</option>
-                      {releases
-                        .filter((release) => release.status === "published")
-                        .map((release) => (
-                          <option key={release.id} value={release.version}>
-                            {release.version}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
+                  {!lifecycle && (
+                    <>
+                      <label>
+                        部署版本
+                        <select
+                          value={draft.version}
+                          disabled={draft.action === "rollback"}
+                          onChange={(event) =>
+                            update({ version: event.target.value })
+                          }
+                        >
+                          <option value="">使用环境目标版本</option>
+                          {releases
+                            .filter((release) => release.status === "published")
+                            .map((release) => (
+                              <option key={release.id} value={release.version}>
+                                {release.version}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
 
-                  {draft.action !== "rollback" && selectedRelease?.images && (
-                    <details className="stack-details">
-                      <summary>
-                        查看版本镜像（
-                        {Object.keys(selectedRelease.images).length} 个组件）
-                      </summary>
-                      <p className="muted small">
-                        版本 {selectedRelease.version} · 节点 ctl 至少{" "}
-                        {selectedRelease.minimum_deployctl_version || "—"}
-                        。节点执行前会核对当前配置与数据卷；数据库镜像变更需单独执行维护或恢复。
-                      </p>
-                      {Object.entries(selectedRelease.images).map(
-                        ([name, image]) => (
-                          <p key={name}>
-                            <strong>{name}</strong>
-                            <code className="stack-image">{image}</code>
-                          </p>
-                        ),
-                      )}
-                    </details>
+                      {draft.action !== "rollback" &&
+                        selectedRelease?.images && (
+                          <details className="stack-details">
+                            <summary>
+                              查看版本镜像（
+                              {Object.keys(selectedRelease.images).length}{" "}
+                              个组件）
+                            </summary>
+                            <p className="muted small">
+                              版本 {selectedRelease.version} · 节点 ctl 至少{" "}
+                              {selectedRelease.minimum_deployctl_version || "—"}
+                              。节点执行前会核对当前配置与数据卷；数据库镜像变更需单独执行维护或恢复。
+                            </p>
+                            {Object.entries(selectedRelease.images).map(
+                              ([name, image]) => (
+                                <p key={name}>
+                                  <strong>{name}</strong>
+                                  <code className="stack-image">{image}</code>
+                                </p>
+                              ),
+                            )}
+                          </details>
+                        )}
+                      <div className="form-two">
+                        <label>
+                          主机端口
+                          <input
+                            type="number"
+                            min={1}
+                            max={65535}
+                            step={1}
+                            disabled={
+                              draft.action === "rollback" ||
+                              packageState?.info?.endpoint === null
+                            }
+                            value={draft.host_port}
+                            onChange={(event) =>
+                              update({ host_port: event.target.value })
+                            }
+                            placeholder="使用环境默认端口"
+                          />
+                          {draft.action !== "rollback" && (
+                            <small className="muted">
+                              {endpoint
+                                ? `主机 ${draft.host_port || (draft.action === "upgrade" && selectedRelease?.schema_version !== 3 && endpoint.name === "app" ? "原绑定或 " + endpoint.host_port : endpoint.host_port)} → ${endpoint.service}:${endpoint.container_port}（${endpoint.name}）`
+                                : !draft.version
+                                  ? "按环境目标版本的主入口映射"
+                                  : packageState?.info
+                                    ? "此版本未声明主入口"
+                                    : packageState?.error}
+                            </small>
+                          )}
+                        </label>
+                        <label>
+                          绑定地址
+                          <input
+                            disabled={
+                              draft.action === "rollback" ||
+                              packageState?.info?.endpoint === null
+                            }
+                            value={draft.bind_address}
+                            onChange={(event) =>
+                              update({ bind_address: event.target.value })
+                            }
+                            placeholder="使用环境默认地址（默认 127.0.0.1）"
+                          />
+                        </label>
+                      </div>
+                    </>
                   )}
-                  <div className="form-two">
-                    <label>
-                      主机端口
-                      <input
-                        type="number"
-                        min={1}
-                        max={65535}
-                        step={1}
-                        disabled={
-                          draft.action === "rollback" ||
-                          packageState?.info?.endpoint === null
-                        }
-                        value={draft.host_port}
-                        onChange={(event) =>
-                          update({ host_port: event.target.value })
-                        }
-                        placeholder="使用环境默认端口"
-                      />
-                      {draft.action !== "rollback" && (
-                        <small className="muted">
-                          {endpoint
-                            ? `主机 ${draft.host_port || (draft.action === "upgrade" && selectedRelease?.schema_version !== 3 && endpoint.name === "app" ? "原绑定或 " + endpoint.host_port : endpoint.host_port)} → ${endpoint.service}:${endpoint.container_port}（${endpoint.name}）`
-                            : !draft.version
-                              ? "按环境目标版本的主入口映射"
-                              : packageState?.info
-                                ? "此版本未声明主入口"
-                                : packageState?.error}
-                        </small>
-                      )}
-                    </label>
-                    <label>
-                      绑定地址
-                      <input
-                        disabled={
-                          draft.action === "rollback" ||
-                          packageState?.info?.endpoint === null
-                        }
-                        value={draft.bind_address}
-                        onChange={(event) =>
-                          update({ bind_address: event.target.value })
-                        }
-                        placeholder="使用环境默认地址（默认 127.0.0.1）"
-                      />
-                    </label>
-                  </div>
                 </fieldset>
 
-                <p className="muted small">
-                  任务创建时冻结版本与配置。回滚使用节点本地受检缓存及原绑定设置。多节点流量需手动配置
-                  Nginx、HAProxy 或云负载均衡。
-                </p>
+                {lifecycle ? (
+                  <p className="notice warn">
+                    {draft.environment} ·{" "}
+                    {selected.map((n) => n.name).join("、") || "请选择实例"}：
+                    {draft.action === "stop"
+                      ? "停止应用服务，持久数据库继续运行，容器和镜像保留。"
+                      : "停止并移除此实例的容器（含数据库），清理未被其他容器使用的本机镜像。保留数据卷和配置。"}
+                  </p>
+                ) : (
+                  <p className="muted small">
+                    任务创建时冻结版本与配置。回滚使用节点本地受检缓存及原绑定设置。多节点流量需手动配置
+                    Nginx、HAProxy 或云负载均衡。
+                  </p>
+                )}
 
                 {needsRollback && (
                   <p className="notice warn" style={{ marginBottom: 0 }}>
@@ -1215,6 +1292,10 @@ export function ProjectDeployments({
                         ) ||
                         active ||
                         !!needsRollback ||
+                        (lifecycle &&
+                          remainingNodes.some(
+                            (id) => !supportsLifecycle(id),
+                          )) ||
                         (batchResults.length > 0 &&
                           batchResults.every((result) => result.task))))
                   }
@@ -1225,7 +1306,9 @@ export function ProjectDeployments({
                       ? "重试原任务请求"
                       : batchResults.some((result) => result.error)
                         ? "重试失败节点"
-                        : "创建部署任务"}
+                        : lifecycle
+                          ? "确认" + actionNames[draft.action]
+                          : "创建部署任务"}
                 </button>
               </div>
             </form>

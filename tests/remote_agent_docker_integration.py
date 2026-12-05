@@ -125,7 +125,19 @@ def verify_remote_multiservice(owner, origin, base, application, image, root, co
                                    {'source':'runtime','tail':200,'service':'cache'})
                 worker.poll_logs();logs=future.result(timeout=30)
             assert not logs['error'] and 'cache-started' in logs['text']
-        print('PASS: schema-3 remote Agent install/upgrade/rollback, capability gate, retained service and selected log relay')
+        for action in ('stop', 'uninstall'):
+            task = owner.json('POST', f'/api/v1/projects/{application}/tasks', {
+                'node_id': node_id, 'environment': environment, 'action': action, 'request_id': uuid.uuid4().hex})
+            worker.run_once()
+            report = next(t for t in owner.json('GET', f'/api/v1/projects/{application}/tasks') if t['id'] == task['id'])
+            assert report['status'] == 'succeeded', action
+            if action == 'stop':
+                assert docker('inspect', '--format', '{{.State.Running}}', container('api')) == 'false'
+                assert docker('exec', retained, 'cat', '/data/probe') == 'retained'
+            else:
+                assert not container('api') and not container('cache')
+                assert docker('volume', 'inspect', '--format', '{{.Name}}', project+'-data') == project+'-data'
+        print('PASS: remote multi-service install, upgrade, rollback, stop, uninstall and retained volume')
     finally:
         ids=docker('ps','-aq','--filter','label=com.docker.compose.project='+project).split()
         if ids:docker('rm','-f',*ids)

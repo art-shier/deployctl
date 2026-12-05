@@ -8,6 +8,7 @@ async function fixture(page: Page) {
     default_environment: "prod",
   };
   const base = {
+    capabilities: [] as string[],
     enabled: true,
     groups: ["apps"],
     projects: [],
@@ -688,3 +689,21 @@ test("instance selection enforces the batch limit before opening the drawer", as
   await rows.last().check();
   await expect(rows.first()).toBeDisabled();
 });
+
+
+for (const [action, label] of [["stop", "停止服务"], ["uninstall", "卸载部署"]]) {
+  test(label + " targets the installed node without release overrides", async ({ page }) => {
+    const data = await fixture(page);
+    data.nodes[0].capabilities = ["instance_lifecycle_v1"];
+    await page.goto("/#project/notes");
+    await page.getByRole("tab", { name: "部署", exact: true }).click();
+    const row = page.getByRole("row").filter({ hasText: "Server A" });
+    await row.getByRole("button", { name: label, exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByLabel("部署版本")).toHaveCount(0);
+    await expect(dialog.getByLabel("主机端口")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "确认" + label }).click();
+    await expect.poll(() => data.bodies.length).toBe(1);
+    expect(data.bodies[0]).toEqual({node_id:"node-a", environment:"prod", action, request_id:expect.any(String)});
+  });
+}

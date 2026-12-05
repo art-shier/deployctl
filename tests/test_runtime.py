@@ -82,6 +82,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual((folder / 'secrets.env').read_bytes(), secret)
         self.assertEqual(self.driver.active, 'v1.0.0')
 
+    def test_uninstall_checks_legacy_ownership_before_removal(self):
+        manager = self.manager()
+        self.configure()
+        manager.deploy('project-a', 'production', self.package('v1.0.0'))
+        cid = 'a' * 64
+        with patch.object(self.driver, 'compose', return_value=cid, create=True), patch.object(
+                self.driver, '_run', return_value=json.dumps([{'Id': cid, 'Config': {'Image': IMAGE, 'Labels': {}}}]),
+                create=True) as docker:
+            with self.assertRaisesRegex(ValueError, 'identity changed'):
+                manager.operate('project-a', 'production', 'uninstall')
+            docker.assert_called_once_with(['docker', 'container', 'inspect', cid])
+        with patch.object(self.driver, 'compose', return_value='', create=True), patch.object(
+                self.driver, '_run', return_value='', create=True):
+            manager.operate('project-a', 'production', 'uninstall')
+        self.assertIsNone(self.state()['current'])
+
     def test_missing_config_never_starts_container(self):
         manager = self.manager()
         with self.assertRaisesRegex(ValueError, 'DATABASE_URL'):

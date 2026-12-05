@@ -45,7 +45,7 @@ class Adapter:
             self.inventory['volumes'][name] = {'name': actual, 'identity': self.engine.volumes[actual]['CreatedAt'], 'present': True}
     def up(self, name):
         self.engine.calls.append(('up', name)); self.engine.serial += 1
-        self.engine.containers[name] = {'Id': f'container-{self.engine.serial}', 'image': self.config['services'][name]['image'], 'bundle': str(self.snapshot.bundles[name]), 'running': True}
+        self.engine.containers[name] = {'Id': f'{self.engine.serial:064x}', 'image': self.config['services'][name]['image'], 'bundle': str(self.snapshot.bundles[name]), 'running': True}
         if self.engine.fail == self.release['version'] and name == 'api': raise RuntimeError('simulated API startup failure')
     def start(self, name):
         self.engine.calls.append(('start', name)); self.engine.containers[name]['running'] = True
@@ -611,3 +611,44 @@ def test_failed_rollback_retirement_keeps_pending_recovery(runtime,tmp_path):
     result=manager.recover('lifelog','prod',pending['transaction']['journal']['id'])
     assert result['current']['version']=='v2.0.0' and result['transaction'] is None
     assert not engine.containers['worker']['running']
+
+
+def test_uninstall_retries_and_retains_shared_image_and_volume(runtime, tmp_path, monkeypatch):
+    manager, engine = runtime
+    release = package(tmp_path)
+    install(manager, release)
+    volumes = copy.deepcopy(engine.volumes)
+    with pytest.raises(ValueError, match='installed version changed'):
+        manager.operate('lifelog', 'prod', 'uninstall', expected_version='v1.0.0')
+    manager.operate('lifelog', 'prod', 'stop')
+    assert not engine.containers['api']['running'] and engine.containers['postgres']['running']
+    monkeypatch.setattr(Adapter, 'verify_container',
+                        lambda self, name, container, expected_id: self.observe(name, expected_id), raising=False)
+    removed_images = []
+    def run(args):
+        if args[1] == 'stop':
+            return ''
+        if args[1:3] == ['container', 'rm']:
+            name = next(n for n, c in engine.containers.items() if c['Id'] == args[-1])
+            del engine.containers[name]
+            if name == 'api':
+                raise RuntimeError('disconnected')
+        elif args[1:3] == ['image', 'ls']:
+            return API_IMAGE + '\n' + IMAGE
+        elif args[1] == 'ps':
+            return 'another-container' if args[-1] == 'ancestor='+IMAGE else ''
+        elif args[1:3] == ['image', 'rm']:
+            removed_images.append(args[-1])
+        else:
+            raise AssertionError(args)
+        return ''
+    monkeypatch.setattr(engine, '_run', run, raising=False)
+    with pytest.raises(RuntimeError, match='disconnected'):
+        manager.operate('lifelog', 'prod', 'uninstall')
+    with pytest.raises(RuntimeError, match='retry uninstall'):
+        manager.operate('lifelog', 'prod', 'restart')
+    manager.operate('lifelog', 'prod', 'uninstall')
+    assert not engine.containers and removed_images == [API_IMAGE] and engine.volumes == volumes
+    manager.operate('lifelog', 'prod', 'uninstall')
+    install(manager, release)
+    assert engine.volumes == volumes and engine.containers['postgres']['running']

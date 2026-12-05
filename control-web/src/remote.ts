@@ -12,6 +12,7 @@ export interface NodeMetrics {
   disk: ResourceCapacity | null;
 }
 export interface DeploymentNode {
+  capabilities?: string[];
   metrics?: NodeMetrics | null;
   metrics_at?: string | null;
 
@@ -79,7 +80,7 @@ export interface DeploymentTask {
 export interface DeploymentDraft {
   node_id: string;
   environment: string;
-  action: "install" | "upgrade" | "rollback";
+  action: "install" | "upgrade" | "rollback" | "stop" | "uninstall";
   version: string;
   host_port: string;
   bind_address: string;
@@ -100,7 +101,7 @@ export function deploymentPayload(draft: DeploymentDraft): TaskPayload {
     environment: draft.environment,
     action: draft.action,
   };
-  if (draft.action === "rollback") return body;
+  if (draft.action !== "install" && draft.action !== "upgrade") return body;
   if (draft.version) body.version = draft.version;
   if (draft.host_port.trim()) {
     if (

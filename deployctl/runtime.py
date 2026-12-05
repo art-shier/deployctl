@@ -280,7 +280,9 @@ class Manager:
         (home / 'releases').mkdir(exist_ok=True)
         return home, self.config_root / app / env
 
-    def state(self, home, app, env):
+    def state(self, home, app, env, *, uninstall=False):
+        marker = home / 'uninstall.json'
+        reject_links(marker)
         path = home / 'state.json'
         reject_links(path)
         from .service_state import MAX_STATE
@@ -295,8 +297,15 @@ class Manager:
             value['binding'] = self.binding(candidate)
         if isinstance(value, dict) and value.get('schema_version') == 3:
             from .stack_manager import validate_stack_state
-            return validate_stack_state(value, app, env)
-        return normalize_state(value, app, env)
+            state = validate_stack_state(value, app, env)
+        else:
+            state = normalize_state(value, app, env)
+        if marker.exists():
+            if not state['current'] and not state['transaction']:
+                marker.unlink(missing_ok=True)
+            elif not uninstall:
+                raise RuntimeError('uninstall is incomplete; retry uninstall')
+        return state
 
     def save(self, home, state, event):
         state['updated_at'] = datetime.now(timezone.utc).isoformat()
@@ -700,10 +709,15 @@ class Manager:
             self.save(home, state, 'rollback_succeeded')
             return state
 
-    def operate(self, app, env, action, tail=100, service=None):
+    def operate(self, app, env, action, tail=100, service=None, expected_version=None):
         home, folder = self.paths(app, env)
         with service_lock(home / '.lock'):
-            state = self.state(home, app, env)
+            state = self.state(home, app, env, uninstall=(action == 'uninstall'))
+            if expected_version and state['current'] and state['current']['version'] != expected_version:
+                raise ValueError('installed version changed since task creation')
+            if action == 'uninstall':
+                from .uninstall import uninstall_instance
+                return uninstall_instance(self, home, folder, app, env, state)
             if state['schema_version'] == 3:
                 from .stack_manager import StackManager
                 return StackManager(self, home, folder, app, env).operate(state, action, tail, service)
